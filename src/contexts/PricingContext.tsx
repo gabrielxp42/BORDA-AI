@@ -59,7 +59,18 @@ export const PricingProvider: React.FC<{ children: React.ReactNode }> = ({ child
         .eq('user_id', user.id)
         .order('display_order', { ascending: true });
 
-      if (!error && data && data.length > 0) {
+      // Erro de consulta NAO pode cair no ramo de semeadura: era o que
+      // reinseria as 10 regras padrao e trazia de volta os adicionais que o
+      // usuario tinha apagado de proposito. Como toda atualizacao recarrega a
+      // pagina, qualquer falha de rede nesse instante bagunçava a tabela —
+      // foi o "toda vez que voce sobe alguma atualizacao, modifica essa tabela".
+      if (error) {
+        console.warn('[Pricing] Falha ao ler as regras; mantendo o que ja esta em cache.', error);
+        setLoading(false);
+        return;
+      }
+
+      if (data && data.length > 0) {
         // DEDUPLICAÇÃO CIRÚRGICA: Se houver duplicatas (mesmo name), manter apenas
         // a PRIMEIRA ocorrência (mais antiga / menor display_order) e apagar as extras
         const seen = new Map<string, PricingRule>();
@@ -87,8 +98,23 @@ export const PricingProvider: React.FC<{ children: React.ReactNode }> = ({ child
         const cleanRules = Array.from(seen.values());
         setRules(cleanRules);
         localStorage.setItem(LOCAL_STORAGE_RULES_KEY, JSON.stringify(cleanRules));
+        // Quem ja tem regras nunca mais deve ser semeado, mesmo que um dia
+        // apague todas.
+        try { localStorage.setItem(`${LOCAL_STORAGE_RULES_KEY}-semeado-${user.id}`, '1'); } catch { /* sem storage */ }
       } else {
-        // Se o usuário não possui regras cadastradas no DB, insere as padrão
+        // Tabela realmente vazia. Semeia UMA unica vez por usuario: apagar
+        // todas as regras e uma escolha legitima e nao deve ser desfeita.
+        const chaveSemeado = `${LOCAL_STORAGE_RULES_KEY}-semeado-${user.id}`;
+        let jaSemeou = false;
+        try { jaSemeou = localStorage.getItem(chaveSemeado) === '1'; } catch { /* sem storage */ }
+
+        if (jaSemeou) {
+          setRules([]);
+          try { localStorage.setItem(LOCAL_STORAGE_RULES_KEY, '[]'); } catch { /* sem storage */ }
+          setLoading(false);
+          return;
+        }
+
         const rulesToInsert = DEFAULT_PRICING_RULES.map(r => ({
           ...r,
           user_id: user.id
@@ -102,6 +128,7 @@ export const PricingProvider: React.FC<{ children: React.ReactNode }> = ({ child
         if (!insertError && inserted) {
           setRules(inserted as PricingRule[]);
           localStorage.setItem(LOCAL_STORAGE_RULES_KEY, JSON.stringify(inserted));
+          try { localStorage.setItem(chaveSemeado, '1'); } catch { /* sem storage */ }
         }
       }
     } catch (err) {

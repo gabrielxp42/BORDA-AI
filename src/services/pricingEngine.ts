@@ -59,9 +59,10 @@ export function calculateEmbroideryPrice(
   let colorAddonAmount = 0;
 
   if (chargeColorAddon) {
-    colorAddonPercent = 20; // default 1-6 colors
-    if (colorCount >= 7 && colorCount <= 12) colorAddonPercent = 30;
-    if (colorCount > 12) colorAddonPercent = 40;
+    // Sem regra cadastrada o adicional NAO se aplica. Antes caia num padrao
+    // fixo (20/30/40%), entao apagar a regra na tela AUMENTAVA o preco em vez
+    // de desligar o adicional — o oposto do que o usuario espera.
+    colorAddonPercent = 0;
 
     const colorRule = rules.find(
       (r) =>
@@ -82,31 +83,31 @@ export function calculateEmbroideryPrice(
   // 4. Operational Addons
   let bigHoopAddonAmount = 0;
   if (isBigHoop) {
-    const rule = rules.find((r) => r.name.toLowerCase().includes('bastidor')) || { value: 30 };
+    const rule = rules.find((r) => r.name.toLowerCase().includes('bastidor')) || { value: 0 };
     bigHoopAddonAmount = currentSubtotal * (Number(rule.value) / 100);
   }
 
   let readyPieceAddonAmount = 0;
   if (isReadyPiece) {
-    const rule = rules.find((r) => r.name.toLowerCase().includes('pronta')) || { value: 50 };
+    const rule = rules.find((r) => r.name.toLowerCase().includes('pronta')) || { value: 0 };
     readyPieceAddonAmount = currentSubtotal * (Number(rule.value) / 100);
   }
 
   let fringeAddonAmount = 0;
   if (isFringe) {
-    const rule = rules.find((r) => r.name.toLowerCase().includes('fringe')) || { value: 30 };
+    const rule = rules.find((r) => r.name.toLowerCase().includes('fringe')) || { value: 0 };
     fringeAddonAmount = currentSubtotal * (Number(rule.value) / 100);
   }
 
   let laserAddonAmount = 0;
   if (hasLaser) {
-    const rule = rules.find((r) => r.name.toLowerCase().includes('laser')) || { value: 0.5 };
+    const rule = rules.find((r) => r.name.toLowerCase().includes('laser')) || { value: 0 };
     laserAddonAmount = Number(rule.value);
   }
 
   let pressAddonAmount = 0;
   if (hasPress) {
-    const rule = rules.find((r) => r.name.toLowerCase().includes('prensa')) || { value: 0.5 };
+    const rule = rules.find((r) => r.name.toLowerCase().includes('prensa')) || { value: 0 };
     pressAddonAmount = Number(rule.value);
   }
 
