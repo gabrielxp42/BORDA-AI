@@ -526,6 +526,28 @@ export const CobrancasHub: React.FC<CobrancasHubProps> = ({ isOpen, onClose }) =
     return { clientDebtsList: sorted, rawMap: map };
   }, [pendingOrders, pendingTransactions, searchTerm, filterTopic]);
 
+  // Acordos sob o MESMO filtro de busca da lista de clientes.
+  //
+  // O painel do chefe recebia `clientDebtsList` (filtrado) junto com
+  // `agreements` (nao filtrado) e somava os dois. Com uma busca ativa a tela
+  // se contradizia: "total a receber" menor que "em atraso", e "vence nos
+  // proximos 7 dias" listando clientes que nao batiam com a busca. Era a
+  // origem do "nao tenho confianca no hub".
+  const agreementsVisiveis = useMemo(() => {
+    const termo = searchTerm.trim().toLowerCase();
+    if (!termo) return agreements;
+    const digitos = termo.replace(/\D/g, '');
+    const semCerquilha = termo.replace('#', '');
+    return agreements.filter(a => {
+      if (a.clientName?.toLowerCase().includes(termo)) return true;
+      if (digitos && a.clientPhone && a.clientPhone.replace(/\D/g, '').includes(digitos)) return true;
+      if ((a.associatedOrders || '').toLowerCase().includes(semCerquilha)) return true;
+      return false;
+    });
+  }, [agreements, searchTerm]);
+
+  const buscaAtiva = searchTerm.trim().length > 0;
+
   // Contagem por Tópicos Inteligentes
   const topicCounts = useMemo(() => {
     const map: Record<string, number> = { all: 0, critical: 0, recent_overdue: 0, upcoming: 0, vip: 0 };
@@ -939,9 +961,9 @@ export const CobrancasHub: React.FC<CobrancasHubProps> = ({ isOpen, onClose }) =
             }`}
           >
             Parcelas
-            {agreements.filter(a => !a.isSettled).length > 0 && (
+            {agreementsVisiveis.filter(a => !a.isSettled).length > 0 && (
               <span className="px-1.5 py-0.5 rounded-full text-[9px] font-black bg-black/25 text-white">
-                {agreements.filter(a => !a.isSettled).length}
+                {agreementsVisiveis.filter(a => !a.isSettled).length}
               </span>
             )}
           </button>
@@ -1090,11 +1112,28 @@ export const CobrancasHub: React.FC<CobrancasHubProps> = ({ isOpen, onClose }) =
             </button>
           )}
 
+          {/* Deixa explicito que os numeros estao recortados pela busca.
+              Sem isso o chefe lia um total filtrado como se fosse o geral. */}
+          {buscaAtiva && (
+            <div className="mb-3 px-3.5 py-2.5 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-between gap-3">
+              <span className="text-[11px] font-bold text-amber-800 dark:text-amber-200 leading-snug">
+                Mostrando apenas resultados de <strong>"{searchTerm.trim()}"</strong> — os valores abaixo somam só o que está filtrado.
+              </span>
+              <button
+                type="button"
+                onClick={() => setSearchTerm('')}
+                className="shrink-0 text-[10px] font-black uppercase tracking-wider px-2.5 py-1 rounded-lg bg-amber-500/25 text-amber-900 dark:text-amber-100 hover:bg-amber-500/40 cursor-pointer"
+              >
+                Ver tudo
+              </button>
+            </div>
+          )}
+
           {vista === 'chefe' ? (
             <ErrorBoundary area="Visão do Chefe">
             <ChefeOverviewPanel
               debtors={clientDebtsList as any}
-              agreements={agreements}
+              agreements={agreementsVisiveis}
               recentPaidTotal={recentPaidOrders.reduce((acc, o) => acc + Number(o.total_amount || 0), 0)}
               recentPaidCount={recentPaidOrders.length}
               canSeeFinancials={isUnlocked}
@@ -1108,7 +1147,7 @@ export const CobrancasHub: React.FC<CobrancasHubProps> = ({ isOpen, onClose }) =
           ) : vista === 'parcelas' ? (
             <ErrorBoundary area="Parcelas e Acordos">
               <AgreementsPanel
-                agreements={agreements}
+                agreements={agreementsVisiveis}
                 canSeeFinancials={isUnlocked}
                 onOpenAgreement={setAcordoAberto}
               />
