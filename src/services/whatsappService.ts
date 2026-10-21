@@ -768,8 +768,21 @@ export function handleWhatsAppDispatchError(
  * Motor de Disparo Automático da Gabi Secretária AI para Lembretes de Vencimento de Parcelas.
  * Verifica parcelas pendentes no Supabase e dispara WhatsApp para clientes e para a diretoria.
  */
+/** Faixa em que e aceitavel mandar cobranca para um cliente. */
+const HORA_INICIO_COBRANCA = 8;
+const HORA_FIM_COBRANCA = 20;
+
 export async function processGabiInstallmentReminders(): Promise<{ sentCount: number }> {
   try {
+    // Esta rotina roda a cada abertura do app. Sem janela de horario, quem
+    // abrisse de madrugada disparava cobranca para o cliente naquela hora —
+    // aconteceu um lembrete as 01:19. Fora do horario comercial, nao envia:
+    // a parcela continua pendente e sai na proxima abertura dentro da faixa.
+    const horaAgora = new Date().getHours();
+    if (horaAgora < HORA_INICIO_COBRANCA || horaAgora >= HORA_FIM_COBRANCA) {
+      return { sentCount: 0 };
+    }
+
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) return { sentCount: 0 };
 
