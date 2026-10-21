@@ -90,7 +90,7 @@ export const CobrancasHub: React.FC<CobrancasHubProps> = ({ isOpen, onClose }) =
   const [pendingOrders, setPendingOrders] = useState<PendingItem[]>([]);
   const [pendingTransactions, setPendingTransactions] = useState<any[]>([]);
   const [agreements, setAgreements] = useState<Agreement[]>([]);
-  const [vista, setVista] = useState<'chefe' | 'faturas' | 'parcelas'>('chefe');
+  const [vista, setVista] = useState<'chefe' | 'lista' | 'faturas' | 'parcelas'>('chefe');
   const [acordoAberto, setAcordoAberto] = useState<Agreement | null>(null);
   const [saudeAberta, setSaudeAberta] = useState(false);
 
@@ -548,6 +548,84 @@ export const CobrancasHub: React.FC<CobrancasHubProps> = ({ isOpen, onClose }) =
 
   const buscaAtiva = searchTerm.trim().length > 0;
 
+  // Uma linha por pedido/parcela — nao por cliente.
+  //
+  // O Ramon: "eu queria que nao agrupasse o cliente, cada linha aqui e
+  // referente a um pedido que eu tenho pra receber. Ficassem discriminados o
+  // nome do cliente, a data que ele tem que pagar, o numero do pedido e o
+  // valor. Mas nao agrupar." O Hub mostrava acordeao por cliente, que e o
+  // oposto do jeito que ele pensa — dai "tenho que ficar procurando aqui
+  // dentro". Deriva de clientDebtsList para ja respeitar busca e filtros.
+  const linhasEmAberto = useMemo(() => {
+    const hoje = new Date();
+    const linhas: {
+      chave: string;
+      cliente: string;
+      empresa?: string;
+      telefone?: string;
+      clienteId: string;
+      vencimento: Date | null;
+      rotuloItem: string;
+      tipo: 'pedido' | 'parcela';
+      valor: number;
+      diasAtraso: number;
+      alvo: any;
+    }[] = [];
+
+    clientDebtsList.forEach(c => {
+      c.orders.forEach((o: any) => {
+        const venc = parseLocalDate(o.due_date) || (o.created_at ? new Date(o.created_at) : null);
+        linhas.push({
+          chave: `ped-${o.id}`,
+          cliente: c.clientName,
+          empresa: c.clientCompany,
+          telefone: c.clientPhone,
+          clienteId: c.clientId,
+          vencimento: venc,
+          rotuloItem: o.order_number ? `Pedido #${o.order_number}` : 'Pedido',
+          tipo: 'pedido',
+          valor: calculateOrderPendingVal(o),
+          diasAtraso: venc && venc < hoje ? differenceInDays(hoje, venc) : 0,
+          alvo: o,
+        });
+      });
+
+      c.manualTxs.forEach((t: any) => {
+        const venc = parseLocalDate(t.due_date || t.date);
+        linhas.push({
+          chave: `tx-${t.id}`,
+          cliente: c.clientName,
+          empresa: c.clientCompany,
+          telefone: c.clientPhone,
+          clienteId: c.clientId,
+          vencimento: venc,
+          rotuloItem: t.description || 'Parcela de acordo',
+          tipo: 'parcela',
+          valor: Number(t.total_amount ?? t.amount ?? 0),
+          diasAtraso: venc && venc < hoje ? differenceInDays(hoje, venc) : 0,
+          alvo: t,
+        });
+      });
+    });
+
+    // Ordem crescente de vencimento, como ele pediu. Sem data vai para o fim.
+    const porData = (a: typeof linhas[number], b: typeof linhas[number]) => {
+      const ta = a.vencimento ? a.vencimento.getTime() : Number.MAX_SAFE_INTEGER;
+      const tb = b.vencimento ? b.vencimento.getTime() : Number.MAX_SAFE_INTEGER;
+      return ta - tb;
+    };
+
+    const vencidas = linhas.filter(l => l.diasAtraso > 0).sort(porData);
+    const aVencer = linhas.filter(l => l.diasAtraso <= 0).sort(porData);
+
+    return {
+      vencidas,
+      aVencer,
+      totalVencido: vencidas.reduce((acc, l) => acc + l.valor, 0),
+      totalAVencer: aVencer.reduce((acc, l) => acc + l.valor, 0),
+    };
+  }, [clientDebtsList]);
+
   // Contagem por Tópicos Inteligentes
   const topicCounts = useMemo(() => {
     const map: Record<string, number> = { all: 0, critical: 0, recent_overdue: 0, upcoming: 0, vip: 0 };
@@ -943,6 +1021,16 @@ export const CobrancasHub: React.FC<CobrancasHubProps> = ({ isOpen, onClose }) =
             Visão do chefe
           </button>
           <button
+            onClick={() => setVista('lista')}
+            className={`flex-1 px-3 py-2.5 rounded-2xl text-[11px] sm:text-xs font-black uppercase tracking-wide border transition-all ${
+              vista === 'lista'
+                ? 'bg-sky-600 border-sky-400 text-white shadow-lg shadow-sky-600/30'
+                : 'bg-slate-100 dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-500 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            Lista
+          </button>
+          <button
             onClick={() => setVista('faturas')}
             className={`flex-1 px-3 py-2.5 rounded-2xl text-[11px] sm:text-xs font-black uppercase tracking-wide border transition-all ${
               vista === 'faturas'
@@ -1129,7 +1217,72 @@ export const CobrancasHub: React.FC<CobrancasHubProps> = ({ isOpen, onClose }) =
             </div>
           )}
 
-          {vista === 'chefe' ? (
+          {vista === 'lista' ? (
+            <ErrorBoundary area="Lista em Aberto">
+            <div className="space-y-5">
+              {[
+                { titulo: 'Vencido', linhas: linhasEmAberto.vencidas, total: linhasEmAberto.totalVencido, cor: 'rose' as const },
+                { titulo: 'A vencer', linhas: linhasEmAberto.aVencer, total: linhasEmAberto.totalAVencer, cor: 'sky' as const },
+              ].map(bloco => (
+                <div key={bloco.titulo}>
+                  <div className="flex items-center justify-between gap-3 mb-2 px-0.5">
+                    <span className={`text-[11px] font-black uppercase tracking-wider ${
+                      bloco.cor === 'rose' ? 'text-rose-600 dark:text-rose-400' : 'text-sky-600 dark:text-sky-400'
+                    }`}>
+                      {bloco.titulo} · {bloco.linhas.length} {bloco.linhas.length === 1 ? 'item' : 'itens'}
+                    </span>
+                    <span className="text-sm font-black text-slate-900 dark:text-white tabular-nums">
+                      {formatCurrency(bloco.total, true)}
+                    </span>
+                  </div>
+
+                  {bloco.linhas.length === 0 ? (
+                    <div className="px-3.5 py-4 rounded-2xl bg-slate-50 dark:bg-white/[0.03] border border-slate-200 dark:border-white/10 text-xs text-slate-500 dark:text-zinc-400">
+                      Nada {bloco.titulo === 'Vencido' ? 'vencido' : 'a vencer'} por aqui.
+                    </div>
+                  ) : (
+                    <div className="rounded-2xl border border-slate-200 dark:border-white/10 overflow-hidden divide-y divide-slate-200 dark:divide-white/[0.07]">
+                      {bloco.linhas.map(l => (
+                        <button
+                          key={l.chave}
+                          type="button"
+                          onClick={() => setSelectedOrderForPaymentModal(l.alvo)}
+                          className="w-full text-left px-3.5 py-3 flex items-center gap-3 bg-white dark:bg-black/40 hover:bg-slate-50 dark:hover:bg-white/[0.04] transition-colors cursor-pointer"
+                        >
+                          <span className={`shrink-0 w-[70px] text-[11px] font-black tabular-nums ${
+                            l.diasAtraso > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-slate-500 dark:text-zinc-400'
+                          }`}>
+                            {l.vencimento ? format(l.vencimento, 'dd/MM/yy') : 'sem data'}
+                          </span>
+
+                          <span className="flex-1 min-w-0">
+                            <span className="block text-[13px] font-bold text-slate-900 dark:text-white truncate">
+                              {l.empresa || l.cliente}
+                            </span>
+                            <span className="block text-[11px] text-slate-500 dark:text-zinc-400 truncate">
+                              {l.rotuloItem}
+                              {l.tipo === 'parcela' && <span className="text-purple-600 dark:text-purple-400 font-bold"> · acordo</span>}
+                              {l.diasAtraso > 0 && <span className="text-rose-600 dark:text-rose-400 font-bold"> · {l.diasAtraso}d em atraso</span>}
+                            </span>
+                          </span>
+
+                          <span className="shrink-0 text-[13px] font-black text-slate-900 dark:text-white tabular-nums">
+                            {formatCurrency(l.valor, true)}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+
+              <p className="text-[11px] text-slate-500 dark:text-zinc-400 px-0.5 leading-relaxed">
+                Uma linha por pedido ou parcela, do vencimento mais antigo para o mais novo.
+                Os totais acima somam exatamente os itens listados. Toque numa linha para dar baixa.
+              </p>
+            </div>
+            </ErrorBoundary>
+          ) : vista === 'chefe' ? (
             <ErrorBoundary area="Visão do Chefe">
             <ChefeOverviewPanel
               debtors={clientDebtsList as any}
