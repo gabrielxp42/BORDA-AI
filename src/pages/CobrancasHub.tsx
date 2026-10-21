@@ -14,6 +14,7 @@ import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
 import { detectarProblemas } from '@/services/hubHealthService';
 import { HubHealthModal } from '@/components/billing/HubHealthModal';
 import { parsePaymentMetadata } from '@/utils/paymentHelper';
+import { parseItemDescription } from '@/utils/itemDescription';
 import { formatCurrency } from '@/utils/currencyFormatter';
 import { format, differenceInDays, parseISO, addDays } from 'date-fns';
 import { toast } from 'sonner';
@@ -548,6 +549,21 @@ export const CobrancasHub: React.FC<CobrancasHubProps> = ({ isOpen, onClose }) =
 
   const buscaAtiva = searchTerm.trim().length > 0;
 
+  // Monta "#312 · CALCA MASC (276 pc)" a partir dos itens do pedido, no formato
+  // em que o Ramon anota na planilha: peca + quantidade.
+  const descreverPedido = (o: any): string => {
+    const num = o.order_number ? `#${o.order_number}` : 'Pedido';
+    const itens: any[] = Array.isArray(o.order_items) ? o.order_items : (o.items || []);
+    if (itens.length === 0) return num;
+
+    const primeiro = itens[0];
+    const nome = parseItemDescription(primeiro?.description).name || 'Bordado';
+    const pecas = itens.reduce((acc, it) => acc + Number(it?.quantity || 0), 0);
+    const sufixo = pecas > 0 ? ` (${pecas} pç)` : '';
+    const extras = itens.length > 1 ? ` +${itens.length - 1}` : '';
+    return `${num} · ${nome}${extras}${sufixo}`;
+  };
+
   // Uma linha por pedido/parcela — nao por cliente.
   //
   // O Ramon: "eu queria que nao agrupasse o cliente, cada linha aqui e
@@ -582,7 +598,9 @@ export const CobrancasHub: React.FC<CobrancasHubProps> = ({ isOpen, onClose }) =
           telefone: c.clientPhone,
           clienteId: c.clientId,
           vencimento: venc,
-          rotuloItem: o.order_number ? `Pedido #${o.order_number}` : 'Pedido',
+          // A planilha dele descreve a peca, nao o numero: "CALCA MASC 276 PECAS",
+          // "BERMUDA MASC MOLETOM". So o numero do pedido nao diz o que e.
+          rotuloItem: descreverPedido(o),
           tipo: 'pedido',
           valor: calculateOrderPendingVal(o),
           diasAtraso: venc && venc < hoje ? differenceInDays(hoje, venc) : 0,
