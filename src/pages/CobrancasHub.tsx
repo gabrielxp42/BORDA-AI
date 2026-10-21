@@ -1249,18 +1249,18 @@ export const CobrancasHub: React.FC<CobrancasHubProps> = ({ isOpen, onClose }) =
                           onClick={() => setSelectedOrderForPaymentModal(l.alvo)}
                           className="w-full text-left px-3.5 py-3 flex items-center gap-3 bg-white dark:bg-black/40 hover:bg-slate-50 dark:hover:bg-white/[0.04] transition-colors cursor-pointer"
                         >
-                          <span className={`shrink-0 w-[70px] text-[11px] font-black tabular-nums ${
-                            l.diasAtraso > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-slate-500 dark:text-zinc-400'
-                          }`}>
-                            {l.vencimento ? format(l.vencimento, 'dd/MM/yy') : 'sem data'}
-                          </span>
-
+                          {/* Ordem de leitura da planilha dele: cliente, data, item, valor. */}
                           <span className="flex-1 min-w-0">
                             <span className="block text-[13px] font-bold text-slate-900 dark:text-white truncate">
                               {l.empresa || l.cliente}
                             </span>
                             <span className="block text-[11px] text-slate-500 dark:text-zinc-400 truncate">
-                              {l.rotuloItem}
+                              <span className={`font-black tabular-nums ${
+                                l.diasAtraso > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-slate-600 dark:text-zinc-300'
+                              }`}>
+                                {l.vencimento ? format(l.vencimento, 'dd/MM/yy') : 'sem data'}
+                              </span>
+                              {' · '}{l.rotuloItem}
                               {l.tipo === 'parcela' && <span className="text-purple-600 dark:text-purple-400 font-bold"> · acordo</span>}
                               {l.diasAtraso > 0 && <span className="text-rose-600 dark:text-rose-400 font-bold"> · {l.diasAtraso}d em atraso</span>}
                             </span>
