@@ -564,6 +564,42 @@ export const CobrancasHub: React.FC<CobrancasHubProps> = ({ isOpen, onClose }) =
     return `${num} · ${nome}${extras}${sufixo}`;
   };
 
+  // Exporta a Lista nas colunas da planilha dele (aba "A Receber" do
+  // SETEMBRO 2026.xlsx): Cliente, Data, Peca, Valor, mais a situacao.
+  // O CSV que ja existia no Faturamento agrupa por cliente, que e justamente
+  // o que ele rejeita — nao servia para conferir contra a planilha.
+  const exportarListaCSV = () => {
+    const linhas = [...linhasEmAberto.vencidas, ...linhasEmAberto.aVencer];
+    if (linhas.length === 0) {
+      toast.info('Nada em aberto para exportar.');
+      return;
+    }
+
+    const aspas = (v: string) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const cabecalho = ['Cliente', 'Data', 'Peca', 'Valor', 'Situacao'];
+    const corpo = linhas.map(l => [
+      aspas(l.empresa || l.cliente),
+      aspas(l.vencimento ? format(l.vencimento, 'dd/MM/yyyy') : ''),
+      aspas(l.rotuloItem + (l.tipo === 'parcela' ? ' (acordo)' : '')),
+      l.valor.toFixed(2).replace('.', ','),
+      aspas(l.diasAtraso > 0 ? `Vencido ha ${l.diasAtraso} dia(s)` : 'A vencer'),
+    ].join(';'));
+
+    // Ponto e virgula + BOM: e assim que o Excel/WPS em portugues abre certo.
+    const BOM = String.fromCharCode(0xFEFF);
+    const QUEBRA = String.fromCharCode(13) + String.fromCharCode(10);
+    const csv = BOM + [cabecalho.join(';'), ...corpo].join(QUEBRA);
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', `A_Receber_${format(new Date(), 'dd-MM-yyyy')}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    toast.success(`${linhas.length} linha(s) exportada(s) para conferir na planilha.`);
+  };
+
   // Uma linha por pedido/parcela — nao por cliente.
   //
   // O Ramon: "eu queria que nao agrupasse o cliente, cada linha aqui e
@@ -1238,6 +1274,18 @@ export const CobrancasHub: React.FC<CobrancasHubProps> = ({ isOpen, onClose }) =
           {vista === 'lista' ? (
             <ErrorBoundary area="Lista em Aberto">
             <div className="space-y-5">
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-[11px] text-slate-500 dark:text-zinc-400 font-medium">
+                  {linhasEmAberto.vencidas.length + linhasEmAberto.aVencer.length} item(ns) em aberto
+                </span>
+                <button
+                  type="button"
+                  onClick={exportarListaCSV}
+                  className="shrink-0 text-[10px] font-black uppercase tracking-wider px-3 py-1.5 rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-700 dark:text-sky-300 hover:bg-sky-500/25 cursor-pointer"
+                >
+                  Exportar para conferir
+                </button>
+              </div>
               {[
                 { titulo: 'Vencido', linhas: linhasEmAberto.vencidas, total: linhasEmAberto.totalVencido, cor: 'rose' as const },
                 { titulo: 'A vencer', linhas: linhasEmAberto.aVencer, total: linhasEmAberto.totalAVencer, cor: 'sky' as const },
