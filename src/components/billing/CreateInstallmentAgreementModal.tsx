@@ -301,8 +301,8 @@ export const CreateInstallmentAgreementModal: React.FC<CreateInstallmentAgreemen
   };
 
   return (
-    <div className="fixed inset-0 z-[99999999] flex items-end sm:items-center justify-center p-0 pb-16 sm:p-4 sm:pb-4 bg-black/90 backdrop-blur-2xl animate-in fade-in duration-200 overscroll-contain">
-      <div className="relative w-full max-w-2xl max-h-[calc(100dvh-5.5rem)] sm:max-h-[90dvh] bg-[#0c0c14] border border-purple-500/30 rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden flex flex-col text-white">
+    <div className="fixed inset-0 z-[99999999] flex items-end sm:items-center justify-center p-0 pb-[calc(4rem+env(safe-area-inset-bottom))] sm:p-4 sm:pb-4 bg-black/90 backdrop-blur-2xl animate-in fade-in duration-200 overscroll-contain">
+      <div className="relative w-full max-w-2xl max-h-[calc(100dvh-5.5rem-env(safe-area-inset-bottom))] sm:max-h-[90dvh] bg-[#0c0c14] border border-purple-500/30 rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden flex flex-col text-white">
         
         {/* Header */}
         <div className="p-5 border-b border-white/10 bg-gradient-to-r from-purple-950/70 via-zinc-900 to-black flex items-center justify-between">
