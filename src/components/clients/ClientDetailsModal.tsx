@@ -36,6 +36,9 @@ import { printClientStatementPDF } from '@/services/pdfGenerator';
 import { WhatsAppBillingModal } from '@/components/billing/WhatsAppBillingModal';
 import { PaymentStatusModal } from '@/components/orders/PaymentStatusModal';
 import { CreateInstallmentAgreementModal } from '@/components/billing/CreateInstallmentAgreementModal';
+import { agreementStatusForOrder, groupIntoAgreements, type Agreement } from '@/services/installmentService';
+import { isOrderInAgreement, outstandingOrderAmount, parsePaymentMetadata } from '@/utils/paymentHelper';
+import { fetchAllRows } from '@/utils/fetchAllRows';
 
 interface ClientDetailsModalProps {
   isOpen: boolean;
@@ -59,6 +62,7 @@ export const ClientDetailsModal: React.FC<ClientDetailsModalProps> = ({
 
   const [activeTab, setActiveTab] = useState<'overview' | 'pending' | 'history'>('overview');
   const [orders, setOrders] = useState<any[]>([]);
+  const [agreements, setAgreements] = useState<Agreement[]>([]);
   const [loading, setLoading] = useState(false);
   const [selectedOrderIds, setSelectedOrderIds] = useState<string[]>([]);
   const [isBillingModalOpen, setIsBillingModalOpen] = useState(false);
@@ -94,7 +98,7 @@ export const ClientDetailsModal: React.FC<ClientDetailsModalProps> = ({
     if (!client) return;
     setLoading(true);
     try {
-      const { data, error } = await supabase
+      const data = await fetchAllRows((from, to) => supabase
         .from('orders')
         .select(`
           id,
@@ -109,10 +113,18 @@ export const ClientDetailsModal: React.FC<ClientDetailsModalProps> = ({
           order_items (id, description, quantity, unit_price, total_price)
         `)
         .eq('client_id', client.id)
-        .order('created_at', { ascending: false });
+        .order('created_at', { ascending: false }).order('id').range(from, to));
 
-      if (error) throw error;
-      setOrders(data || []);
+      const transactions = await fetchAllRows((from, to) => supabase.from('financial_transactions')
+        .select('id, type, category, amount, description, due_date, date, status, payment_method, notes')
+        .eq('type', 'income')
+        .or('category.eq.Parcela de Acordo,notes.ilike.%agreementId%')
+        .order('id').range(from, to));
+      const orderIds = new Set(data.map(order => order.id));
+      setAgreements(groupIntoAgreements(transactions).filter(a =>
+        a.clientId === client.id || a.associatedOrderIds.some(id => orderIds.has(id))
+          || data.some(o => parsePaymentMetadata(o.notes).metadata.agreementId === a.agreementId)));
+      setOrders(data);
     } catch (err: any) {
       console.error('Erro ao carregar pedidos do cliente:', err);
     } finally {
@@ -123,11 +135,17 @@ export const ClientDetailsModal: React.FC<ClientDetailsModalProps> = ({
   if (!isOpen || !client) return null;
 
   // Separação de pedidos abertos e concluídos
-  const openOrders = orders.filter(o => o.payment_status !== 'paid');
-  const completedOrders = orders.filter(o => o.payment_status === 'paid');
+  const agreementsByOrder = new Map(orders.map(order => [order.id, agreementStatusForOrder(order, agreements)]));
+  const orderInAgreement = (order: any) => agreementsByOrder.get(order.id) ?? isOrderInAgreement(order);
+  const orderPaid = (order: any) => !orderInAgreement(order)
+    && (order.payment_status === 'paid' || agreementsByOrder.get(order.id) === false);
+  const ordersInAgreement = orders.filter(orderInAgreement);
+  const openOrders = orders.filter(o => !orderPaid(o) && !orderInAgreement(o));
+  const completedOrders = orders.filter(orderPaid);
+  const openAgreementAmount = agreements.reduce((sum, a) => sum + a.pendingTotal, 0);
 
   const totalPago = completedOrders.reduce((sum, o) => sum + (o.total_amount || 0), 0);
-  const totalPendente = openOrders.reduce((sum, o) => sum + (o.total_amount || 0), 0);
+  const totalPendente = openOrders.reduce((sum, o) => sum + outstandingOrderAmount(o), 0);
 
   const toggleSelectOrder = (id: string) => {
     setSelectedOrderIds(prev => 
@@ -144,7 +162,7 @@ export const ClientDetailsModal: React.FC<ClientDetailsModalProps> = ({
   };
 
   const selectedOrders = openOrders.filter(o => selectedOrderIds.includes(o.id));
-  const selectedTotal = selectedOrders.reduce((sum, o) => sum + (o.total_amount || 0), 0);
+  const selectedTotal = selectedOrders.reduce((sum, o) => sum + outstandingOrderAmount(o), 0);
   const effectiveTotal = selectedOrderIds.length > 0 ? selectedTotal : totalPendente;
 
 
@@ -158,7 +176,7 @@ export const ClientDetailsModal: React.FC<ClientDetailsModalProps> = ({
 
     const statementOrders = ordersToPrint.map(o => {
       const total = Number(o.total_amount || 0);
-      const pending = o.payment_status === 'half_paid' ? total * 0.5 : total;
+      const pending = outstandingOrderAmount(o);
       return {
         id: o.id,
         orderNumber: o.order_number ? String(o.order_number) : o.id.slice(0, 6),
@@ -173,7 +191,7 @@ export const ClientDetailsModal: React.FC<ClientDetailsModalProps> = ({
 
     const grandPending = ordersToPrint.reduce((sum, o) => {
       const total = Number(o.total_amount || 0);
-      return sum + (o.payment_status === 'half_paid' ? total * 0.5 : total);
+      return sum + outstandingOrderAmount(o);
     }, 0);
 
     printClientStatementPDF({
@@ -308,9 +326,9 @@ export const ClientDetailsModal: React.FC<ClientDetailsModalProps> = ({
                   <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/20 space-y-1">
                     <span className="text-[10px] font-bold uppercase text-amber-400 tracking-wider">Em Aberto</span>
                     <h3 className="text-xl font-bold text-white">
-                      {formatCurrency(totalPendente, canSeeFinancials)}
+                      {formatCurrency(totalPendente + openAgreementAmount, canSeeFinancials)}
                     </h3>
-                    <p className="text-[10px] text-amber-300/80">{openOrders.length} pedido(s) pendentes</p>
+                    <p className="text-[10px] text-amber-300/80">{openOrders.length} pedido(s) pendentes · {agreements.filter(a => !a.isSettled).length} acordo(s) em aberto</p>
                   </div>
                 </div>
               ) : (
@@ -414,8 +432,7 @@ export const ClientDetailsModal: React.FC<ClientDetailsModalProps> = ({
               {openOrders.length === 0 ? (
                 <div className="p-10 text-center space-y-2 rounded-2xl border border-dashed border-white/10 bg-white/[0.02]">
                   <CheckCircle2 className="h-10 w-10 text-emerald-400 mx-auto opacity-80" />
-                  <h4 className="text-sm font-bold text-white">Nenhuma pendência!</h4>
-                  <p className="text-xs text-zinc-400">Todos os pedidos deste cliente estão devidamente quitados.</p>
+                  <h4 className="text-sm font-bold text-white">Nenhum pedido avulso pendente</h4>
                 </div>
               ) : (
                 <div className="space-y-2.5">
@@ -464,7 +481,7 @@ export const ClientDetailsModal: React.FC<ClientDetailsModalProps> = ({
                                   ? 'bg-blue-500/15 text-blue-300 border border-blue-500/20' 
                                   : 'bg-amber-500/15 text-amber-300 border border-amber-500/20'
                               }`}>
-                                {order.payment_status === 'half_paid' ? 'Sinal 50%' : 'Pendente'}
+                                {order.payment_status === 'half_paid' ? 'Com sinal' : 'Pendente'}
                               </span>
                             </div>
                           </div>
@@ -498,6 +515,17 @@ export const ClientDetailsModal: React.FC<ClientDetailsModalProps> = ({
                     );
                   })}
                 </div>
+              )}
+              {ordersInAgreement.length > 0 && (
+                <section className="space-y-2" aria-label="Pedidos em acordo">
+                  <h4 className="text-xs font-semibold text-zinc-400">Pedidos em acordo ({ordersInAgreement.length})</h4>
+                  {ordersInAgreement.map(order => (
+                    <div key={order.id} className="p-3 rounded-2xl bg-white/[0.03] border border-white/10 flex items-center justify-between text-xs">
+                      <span className="font-bold text-white">Pedido #{order.order_number || order.id.slice(0, 6)}</span>
+                      <span className="rounded-full bg-purple-500/15 px-2 py-0.5 text-purple-300">Em acordo</span>
+                    </div>
+                  ))}
+                </section>
               )}
             </div>
           )}
@@ -534,11 +562,12 @@ export const ClientDetailsModal: React.FC<ClientDetailsModalProps> = ({
                           </span>
                         )}
                         <span className={`inline-block px-2 py-0.5 rounded-full text-[9px] font-medium ${
-                          order.payment_status === 'paid' ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/20' :
+                          orderInAgreement(order) ? 'bg-purple-500/15 text-purple-300 border border-purple-500/20' :
+                          orderPaid(order) ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/20' :
                           order.payment_status === 'half_paid' ? 'bg-blue-500/15 text-blue-300 border border-blue-500/20' :
                           'bg-amber-500/15 text-amber-300 border border-amber-500/20'
                         }`}>
-                          {order.payment_status === 'paid' ? 'Pago' : order.payment_status === 'half_paid' ? 'Sinal 50%' : 'Pendente'}
+                          {orderInAgreement(order) ? 'Em acordo' : orderPaid(order) ? 'Pago' : order.payment_status === 'half_paid' ? 'Com sinal' : 'Pendente'}
                         </span>
                       </div>
                     </div>

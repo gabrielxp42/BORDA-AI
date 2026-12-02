@@ -9,7 +9,8 @@ import { ptBR } from 'date-fns/locale';
 import { toast } from 'sonner';
 import { supabase } from '@/integrations/supabase/client';
 import { newAgreementId } from '@/services/installmentService';
-import { parsePaymentMetadata, serializePaymentMetadata } from '@/utils/paymentHelper';
+import { isOrderInAgreement, outstandingOrderAmount, parsePaymentMetadata, serializePaymentMetadata } from '@/utils/paymentHelper';
+import { parseMoneyInput, splitInstallmentCents } from '@/utils/moneyInput';
 import { useCompanySettings } from '@/contexts/CompanySettingsContext';
 import { formatCurrency } from '@/utils/currencyFormatter';
 import { sendEvolutionText } from '@/services/whatsappService';
@@ -20,6 +21,7 @@ interface OrderItem {
   total_amount: number;
   payment_status: 'pending' | 'half_paid';
   created_at: string;
+  notes?: string | null;
 }
 
 interface CreateInstallmentAgreementModalProps {
@@ -35,11 +37,15 @@ interface CreateInstallmentAgreementModalProps {
   onAgreementCreated?: () => void;
 }
 
-interface CustomInstallment {
-  index: number;
-  dueDate: string;
-  amount: number;
-  method: string;
+type InstallmentEdit = { dueDate?: string; amountText?: string };
+
+function getAgreementOrderBalance(order: OrderItem) {
+  let total = Number(order.total_amount || (order as any).total_price || 0);
+  if (total <= 0) {
+    const items: any[] = (order as any).order_items || (order as any).items || [];
+    total = items.reduce((sum, item) => sum + Number(item.total_price || Number(item.unit_price || 0) * Number(item.quantity || 1)), 0);
+  }
+  return outstandingOrderAmount({ ...order, total_amount: total });
 }
 
 export const CreateInstallmentAgreementModal: React.FC<CreateInstallmentAgreementModalProps> = ({
@@ -62,82 +68,53 @@ export const CreateInstallmentAgreementModal: React.FC<CreateInstallmentAgreemen
   const [manualCustomTotal, setManualCustomTotal] = useState<number | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
-  // Vencimentos que o usuario ajustou a mao, por indice de parcela.
-  // O cronograma automatico (1o vencimento + intervalo fixo) nao cobre combinados
-  // do tipo "20 e 20 dias" ou datas cheias no mes — dai a necessidade de editar.
-  const [datasEditadas, setDatasEditadas] = useState<Record<number, string>>({});
-
-  // Lista de parcelas personalizadas
-  const [customInstallments, setCustomInstallments] = useState<CustomInstallment[]>([]);
+  const [scheduleEdits, setScheduleEdits] = useState<Record<number, InstallmentEdit>>({});
 
   useEffect(() => {
-    if (clientData) {
-      setSelectedOrderIds(clientData.orders.map(o => o.id));
+    if (isOpen && clientData) {
+      setSelectedOrderIds(clientData.orders.filter(o => !isOrderInAgreement(o)).map(o => o.id));
       setDownPayment(0);
       setManualCustomTotal(null);
+      setScheduleEdits({});
     }
-  }, [clientData]);
+  }, [isOpen, clientData?.id]);
 
   // Calcula o total dos pedidos selecionados com fallback para a soma dos itens
   const grossTotalFromOrders = useMemo(() => {
     if (!clientData) return 0;
     return clientData.orders
       .filter(o => selectedOrderIds.includes(o.id))
-      .reduce((acc, o) => {
-        let val = Number(o.total_amount || (o as any).total_price || 0);
-        if (val <= 0 && ((o as any).order_items || (o as any).items)) {
-          const rawItems = (o as any).order_items || (o as any).items || [];
-          val = rawItems.reduce((iAcc: number, item: any) => {
-            return iAcc + Number(item.total_price || (item.unit_price ? Number(item.unit_price) * Number(item.quantity || 1) : 0));
-          }, 0);
-        }
-        const effectiveVal = o.payment_status === 'half_paid' ? val * 0.5 : val;
-        return acc + effectiveVal;
-      }, 0);
+      .reduce((acc, o) => acc + getAgreementOrderBalance(o), 0);
   }, [clientData, selectedOrderIds]);
 
   // Valor total efetivo (pode ser dos pedidos ou digitado manualmente se os pedidos não tiverem valor registrado)
-  const effectiveTotal = manualCustomTotal !== null ? manualCustomTotal : grossTotalFromOrders;
+  const effectiveTotal = grossTotalFromOrders || manualCustomTotal || 0;
 
   // Saldo restante líquido a parcelar
-  const remainingTotal = Math.max(0, effectiveTotal - downPayment);
+  const remainingCents = Math.max(0, Math.round(effectiveTotal * 100) - Math.round(downPayment * 100));
+  const remainingTotal = remainingCents / 100;
 
-  // Gera o cronograma de parcelas automaticamente ao alterar os campos
-  useEffect(() => {
-    if (remainingTotal <= 0 || installmentCount <= 0) {
-      setCustomInstallments([]);
-      return;
-    }
+  const baseDate = parseISO(firstDueDate);
+  const customInstallments = remainingCents > 0 && installmentCount > 0
+    ? splitInstallmentCents(remainingCents, installmentCount).map((cents, i) => {
+        const index = i + 1;
+        const amountText = scheduleEdits[index]?.amountText ?? (cents / 100).toFixed(2).replace('.', ',');
+        const defaultDate = Number.isFinite(baseDate.getTime()) ? format(addDays(baseDate, i * intervalDays), 'yyyy-MM-dd') : '';
+        return {
+          index,
+          dueDate: scheduleEdits[index]?.dueDate ?? defaultDate,
+          amountText,
+          amount: parseMoneyInput(amountText) ?? 0,
+        };
+      })
+    : [];
+  const scheduledCents = customInstallments.reduce((sum, inst) => sum + Math.round(inst.amount * 100), 0);
+  const validSchedule = customInstallments.length > 0 && scheduledCents === remainingCents
+    && customInstallments.every(inst => inst.amount > 0 && Number.isFinite(parseISO(inst.dueDate).getTime()));
 
-    const valPerInstallment = Number((remainingTotal / installmentCount).toFixed(2));
-    const baseDate = parseISO(firstDueDate || format(new Date(), 'yyyy-MM-dd'));
-
-    const list: CustomInstallment[] = [];
-    let accumulated = 0;
-
-    for (let i = 0; i < installmentCount; i++) {
-      const isLast = i === installmentCount - 1;
-      const amt = isLast ? Number((remainingTotal - accumulated).toFixed(2)) : valPerInstallment;
-      accumulated += amt;
-
-      const dateObj = addDays(baseDate, i * intervalDays);
-      const indice = i + 1;
-      list.push({
-        index: indice,
-        dueDate: datasEditadas[indice] || format(dateObj, 'yyyy-MM-dd'),
-        amount: amt,
-        method: paymentMethod,
-      });
-    }
-
-    setCustomInstallments(list);
-  }, [remainingTotal, installmentCount, intervalDays, firstDueDate, paymentMethod, datasEditadas]);
-
-  // Mexer na quantidade, no 1o vencimento ou no intervalo refaz o cronograma
-  // do zero — os ajustes manuais anteriores deixam de fazer sentido.
-  useEffect(() => {
-    setDatasEditadas({});
-  }, [installmentCount, intervalDays, firstDueDate]);
+  const editInstallment = (index: number, edit: InstallmentEdit) => {
+    setScheduleEdits(prev => ({ ...prev, [index]: { ...prev[index], ...edit } }));
+  };
 
   if (!isOpen || !clientData) return null;
 
@@ -147,8 +124,8 @@ export const CreateInstallmentAgreementModal: React.FC<CreateInstallmentAgreemen
       return;
     }
 
-    if (remainingTotal <= 0) {
-      toast.error('O saldo devedor restante precisa ser maior que zero.');
+    if (!validSchedule) {
+      toast.error('Preencha as datas e confira se a soma das parcelas corresponde ao saldo.');
       return;
     }
 
@@ -170,10 +147,7 @@ export const CreateInstallmentAgreementModal: React.FC<CreateInstallmentAgreemen
       // foi criado duas vezes com ~90s de intervalo: o usuário não teve certeza
       // de que o primeiro deu certo e refez. Antes de gravar, conferimos se
       // algum dos pedidos já está coberto por um acordo em aberto.
-      const jaEmAcordo = selectedOrders.filter(o => {
-        const meta = parsePaymentMetadata((o as any).notes).metadata;
-        return Boolean(meta.agreementId) || (o as any).payment_status === 'in_agreement';
-      });
+      const jaEmAcordo = selectedOrders.filter(isOrderInAgreement);
 
       if (jaEmAcordo.length > 0) {
         const numeros = jaEmAcordo.map(o => `#${o.order_number || o.id.slice(0, 4)}`).join(', ');
@@ -187,75 +161,69 @@ export const CreateInstallmentAgreementModal: React.FC<CreateInstallmentAgreemen
 
       const agreementId = newAgreementId();
       const selectedOrderIdList = selectedOrders.map(o => o.id);
-
-      // 1. Se houve sinal / entrada paga hoje, registra como receita quitada em caixa
-      if (downPayment > 0) {
-        await supabase.from('financial_transactions').insert({
-          user_id: userId,
-          type: 'income',
-          amount: downPayment,
-          description: `Sinal / Entrada do Acordo ${clientData.name} (${orderNumbersStr})`,
-          category: 'Entrada Acordo',
-          payment_method: paymentMethod,
-          date: new Date().toISOString(),
-          status: 'paid',
-          notes: JSON.stringify({ agreementId, clientName: clientData.name, isDownPayment: true })
-        });
-      }
-
-      // 2. Salva cada parcela programada no Supabase
-      for (const inst of customInstallments) {
-        const desc = `Parcela ${inst.index}/${installmentCount} - Acordo ${clientData.name} (${orderNumbersStr})`;
-        
-        await supabase.from('financial_transactions').insert({
-          user_id: userId,
-          type: 'income',
+      const createdAt = new Date().toISOString();
+      const agreementMeta = {
+        agreementId,
+        clientId: clientData.id,
+        clientName: clientData.name,
+        clientPhone: clientData.phone,
+        associatedOrders: orderNumbersStr,
+        associatedOrderIds: selectedOrderIdList,
+      };
+      const transactions = customInstallments.map(inst => ({
           amount: inst.amount,
-          description: desc,
+          description: `Parcela ${inst.index}/${installmentCount} - Acordo ${clientData.name} (${orderNumbersStr})`,
           category: 'Parcela de Acordo',
-          payment_method: inst.method,
+          payment_method: paymentMethod,
           date: inst.dueDate,
           due_date: inst.dueDate,
           status: 'pending',
           notes: JSON.stringify({
-            agreementId,
-            clientId: clientData.id,
-            clientName: clientData.name,
-            clientPhone: clientData.phone,
+            ...agreementMeta,
             installmentIndex: inst.index,
             totalInstallments: installmentCount,
-            associatedOrders: orderNumbersStr,
-            associatedOrderIds: selectedOrderIdList,
             notifyGabi: true,
             autoRemindDue: autoRemindDue,
             reminderTiming: reminderTiming,
             notifyClientOnDue: notifyClient,
             notifyOwnerOnDue: notifyOwner,
           })
+      }));
+      if (downPayment > 0) {
+        transactions.push({
+          amount: downPayment,
+          description: `Sinal / Entrada do Acordo ${clientData.name} (${orderNumbersStr})`,
+          category: 'Entrada Acordo',
+          payment_method: paymentMethod,
+          date: format(new Date(), 'yyyy-MM-dd'),
+          due_date: format(new Date(), 'yyyy-MM-dd'),
+          status: 'paid',
+          notes: JSON.stringify({ ...agreementMeta, isDownPayment: true, paidAt: createdAt }),
         });
       }
 
-      // 2b. Marca os pedidos como cobertos pelo acordo.
-      // Sem isso o pedido continua "pendente" e o sistema cobra duas vezes:
-      // uma pelo pedido original e outra pela parcela gerada dele.
-      //
-      // Gravamos DOIS sinais: o payment_status 'in_agreement', que as consultas
-      // de pendência filtram direto, e o agreementId estruturado, que é o que
-      // permite agrupar, abrir detalhes e remarcar vencimentos depois.
-      for (const ord of selectedOrders) {
-        const { cleanNotes, metadata } = parsePaymentMetadata((ord as any).notes);
-        await supabase
-          .from('orders')
-          .update({
-            payment_status: 'in_agreement',
+      const { error } = await supabase.rpc('create_installment_agreement', {
+        p_client_id: clientData.id,
+        p_transactions: transactions,
+        p_orders: selectedOrders.map(ord => {
+          const { cleanNotes, metadata } = parsePaymentMetadata(ord.notes);
+          const deposit = ord.payment_status === 'half_paid' ? metadata.depositAmount ?? Number(ord.total_amount) / 2 : 0;
+          return {
+            id: ord.id,
+            expected_notes: ord.notes ?? null,
+            expected_status: ord.payment_status ?? null,
+            expected_amount: ord.total_amount ?? null,
             notes: serializePaymentMetadata(cleanNotes, {
               ...metadata,
               agreementId,
-              agreementCreatedAt: new Date().toISOString(),
-            } as any),
-          })
-          .eq('id', ord.id);
-      }
+              agreementCreatedAt: createdAt,
+              agreementOriginalDeposit: deposit,
+              agreementOriginalPaidAt: deposit > 0 ? metadata.paidAt : undefined,
+            }),
+          };
+        }),
+      });
+      if (error) throw error;
 
       // 3. Notificação da Gabi Secretária via WhatsApp para o Cliente
       if (notifyClient && clientData.phone) {
@@ -268,7 +236,7 @@ export const CreateInstallmentAgreementModal: React.FC<CreateInstallmentAgreemen
           `Registramos o seu plano de pagamento das encomendas (${orderNumbersStr}):\n\n` +
           `💰 *Total:* R$ ${effectiveTotal.toFixed(2)}\n` +
           `${downPayment > 0 ? `💵 *Entrada Quitada:* R$ ${downPayment.toFixed(2)}\n` : ''}` +
-          `💳 *Saldo Parcelado:* ${installmentCount}x de R$ ${(remainingTotal / installmentCount).toFixed(2)}\n\n` +
+          `💳 *Saldo Parcelado:* ${formatCurrency(remainingTotal, true)} em ${installmentCount} parcelas\n\n` +
           `📅 *Cronograma de Vencimentos:*\n${scheduleText}\n\n` +
           `${settings.pixKey ? `🔑 *Chave PIX:* ${settings.pixKey}\n` : ''}\n` +
           `Qualquer dúvida estamos à disposição!`;
@@ -282,7 +250,7 @@ export const CreateInstallmentAgreementModal: React.FC<CreateInstallmentAgreemen
           `Acordo de parcelamento confirmado com o cliente *${clientData.name}*!\n\n` +
           `📋 Encomendas: ${orderNumbersStr}\n` +
           `💰 Saldo Restante: *R$ ${remainingTotal.toFixed(2)}* em *${installmentCount}x*\n` +
-          `📅 1º Vencimento: *${format(parseISO(firstDueDate), 'dd/MM/yyyy')}*\n\n` +
+          `📅 1º Vencimento: *${format(parseISO(customInstallments.map(inst => inst.dueDate).sort()[0]), 'dd/MM/yyyy')}*\n\n` +
           `A Gabi monitorará o vencimento de cada parcela e te avisará!`;
 
         sendEvolutionText(settings.ownerPhone, msgOwner);
@@ -336,9 +304,9 @@ export const CreateInstallmentAgreementModal: React.FC<CreateInstallmentAgreemen
               1. Encomendas do Cliente Incluídas no Acordo:
             </label>
             <div className="space-y-1.5">
-              {clientData.orders.map(ord => {
+              {clientData.orders.filter(o => !isOrderInAgreement(o)).map(ord => {
                 const isChecked = selectedOrderIds.includes(ord.id);
-                const val = ord.payment_status === 'half_paid' ? Number(ord.total_amount) * 0.5 : Number(ord.total_amount);
+                const val = getAgreementOrderBalance(ord);
 
                 return (
                   <div
@@ -494,52 +462,41 @@ export const CreateInstallmentAgreementModal: React.FC<CreateInstallmentAgreemen
           {/* Prévia dos Vencimentos */}
           {customInstallments.length > 0 && (
             <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <label className="text-xs font-extrabold uppercase tracking-wider text-zinc-400">
-                  Cronograma de Vencimentos <span className="text-purple-300">(clique na data para ajustar)</span>
-                </label>
-                {Object.keys(datasEditadas).length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setDatasEditadas({})}
-                    className="text-[10px] font-black uppercase tracking-wider px-2.5 py-1 rounded-lg bg-white/5 border border-white/10 text-zinc-300 hover:bg-white/10 cursor-pointer"
-                  >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-extrabold uppercase tracking-wider text-zinc-400">Datas e valores das parcelas</span>
+                {Object.keys(scheduleEdits).length > 0 && (
+                  <button type="button" onClick={() => setScheduleEdits({})}
+                    className="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-[10px] font-bold text-zinc-300 hover:bg-white/10">
                     Refazer automático
                   </button>
                 )}
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {customInstallments.map(inst => {
-                  const ajustada = datasEditadas[inst.index] !== undefined;
-                  return (
-                    <div
-                      key={inst.index}
-                      className={`p-3 rounded-2xl border flex items-center justify-between gap-2 text-xs transition-colors ${
-                        ajustada ? 'bg-purple-500/15 border-purple-500/40' : 'bg-white/5 border-white/10'
-                      }`}
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="px-2 py-0.5 rounded-md bg-purple-500/20 text-purple-300 font-black text-[10px] shrink-0">
-                          {inst.index}ª
-                        </span>
-                        <input
-                          type="date"
-                          value={inst.dueDate}
-                          onChange={(e) => {
-                            const valor = e.target.value;
-                            if (!valor) return;
-                            setDatasEditadas(prev => ({ ...prev, [inst.index]: valor }));
-                          }}
-                          className="bg-black/40 border border-white/10 rounded-lg px-2 py-1.5 text-xs text-white font-bold focus:outline-none focus:border-purple-500 cursor-pointer min-w-0"
-                        />
-                      </div>
-                      <span className="font-black text-purple-200 shrink-0">
-                        {formatCurrency(inst.amount, true)}
-                      </span>
-                    </div>
-                  );
-                })}
+                {customInstallments.map(inst => (
+                  <div
+                    key={inst.index}
+                    className="p-3 rounded-2xl bg-white/5 border border-white/10 grid grid-cols-2 gap-2 text-xs"
+                  >
+                    <span className="col-span-2 font-bold text-purple-200">{inst.index}ª parcela</span>
+                    <label className="min-w-0 text-zinc-300">
+                      Vencimento
+                      <input type="date" value={inst.dueDate} aria-label={`Vencimento da parcela ${inst.index}`}
+                        onChange={e => editInstallment(inst.index, { dueDate: e.target.value })}
+                        className="mt-1 w-full rounded-lg bg-zinc-900 border border-white/20 p-2 [color-scheme:dark]" />
+                    </label>
+                    <label className="min-w-0 text-zinc-300">
+                      Valor (R$)
+                      <input type="text" inputMode="decimal" value={inst.amountText} aria-label={`Valor da parcela ${inst.index}`}
+                        onChange={e => editInstallment(inst.index, { amountText: e.target.value })}
+                        className="mt-1 w-full rounded-lg bg-zinc-900 border border-white/20 p-2" />
+                    </label>
+                  </div>
+                ))}
               </div>
+              <p className={`text-xs ${validSchedule ? 'text-zinc-300' : 'text-amber-300'}`} role="status">
+                Parcelas somam {formatCurrency(scheduledCents / 100, true)} de {formatCurrency(remainingTotal, true)}.
+                {!validSchedule && ' Confira as datas e os valores.'}
+              </p>
             </div>
           )}
 
@@ -729,7 +686,7 @@ export const CreateInstallmentAgreementModal: React.FC<CreateInstallmentAgreemen
             </button>
             <button
               type="button"
-              disabled={isSaving || remainingTotal <= 0 || effectiveTotal <= 0}
+              disabled={isSaving || !validSchedule || selectedOrderIds.length === 0}
               onClick={handleSaveAgreement}
               className="flex-1 sm:flex-none justify-center px-6 py-3 rounded-xl text-xs font-black text-white bg-gradient-to-r from-purple-600 to-indigo-600 hover:brightness-110 shadow-lg shadow-purple-600/30 transition-all flex items-center gap-2 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
             >

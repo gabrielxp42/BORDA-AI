@@ -4,8 +4,8 @@ import { supabase } from '@/integrations/supabase/client';
 import { useCompanySettings } from '@/contexts/CompanySettingsContext';
 import { toast } from 'sonner';
 import { motion, AnimatePresence } from 'framer-motion';
-import { parsePaymentMetadata, serializePaymentMetadata, updatePaymentMetadata, formatPaymentMethodName } from '@/utils/paymentHelper';
-import { parseInstallmentMeta, syncAgreementOrders } from '@/services/installmentService';
+import { isOrderInAgreement, outstandingOrderAmount, parsePaymentMetadata, serializePaymentMetadata, updatePaymentMetadata, formatPaymentMethodName } from '@/utils/paymentHelper';
+import { isInstallment, settleInstallment } from '@/services/installmentService';
 import { useProfile } from '@/contexts/ProfileContext';
 import { sendEvolutionText } from '@/services/whatsappService';
 import { format } from 'date-fns';
@@ -28,16 +28,7 @@ export function calculateOrderExactValue(ord: any): number {
 }
 
 export function calculateOrderPendingVal(ord: any): number {
-  const total = calculateOrderExactValue(ord);
-  if (ord?.payment_status === 'paid') return 0;
-  if (ord?.payment_status === 'half_paid') {
-    const { metadata } = parsePaymentMetadata(ord?.notes);
-    if (metadata.depositAmount && metadata.depositAmount > 0) {
-      return Math.max(0, total - metadata.depositAmount);
-    }
-    return total * 0.5;
-  }
-  return total;
+  return ord ? outstandingOrderAmount({ ...ord, total_amount: calculateOrderExactValue(ord) }) : 0;
 }
 
 interface PaymentStatusModalProps {
@@ -47,7 +38,7 @@ interface PaymentStatusModalProps {
     id: string;
     order_number?: number;
     client?: { name: string; phone?: string };
-    payment_status: 'pending' | 'paid' | 'half_paid';
+    payment_status: 'pending' | 'paid' | 'half_paid' | 'in_agreement';
     payment_method?: string;
     total_amount: number;
     notes?: string;
@@ -170,14 +161,7 @@ export const PaymentStatusModal: React.FC<PaymentStatusModalProps> = ({
     }
   };
 
-  // Pedido dentro de acordo ja tem a parcela representando aquele dinheiro.
-  // Lancar o recebimento do pedido tambem gravava o valor DUAS vezes no caixa
-  // — foi o que o usuario viu como "entrou todos os pedidos dela tambem".
-  const pedidosEmAcordo = targetOrders.filter(o => {
-    const { metadata } = parsePaymentMetadata(o.notes);
-    return Boolean(metadata.agreementId);
-  });
-  const todosEmAcordo = targetOrders.length > 0 && pedidosEmAcordo.length === targetOrders.length;
+  const hasOrdersInAgreement = !isTxMode && targetOrders.some(isOrderInAgreement);
 
   const toggleDesconto = (ligar: boolean) => {
     setIsDesconto(ligar);
@@ -202,7 +186,7 @@ export const PaymentStatusModal: React.FC<PaymentStatusModalProps> = ({
 
   const isMethodRequired = status === 'paid' || status === 'half_paid';
   const isMethodSelected = Boolean(method && method.trim().length > 0);
-  const isSaveDisabled = saving || (isMethodRequired && !isMethodSelected);
+  const isSaveDisabled = saving || hasOrdersInAgreement || (isMethodRequired && !isMethodSelected);
 
   const handleSave = async () => {
     if (isMethodRequired && !isMethodSelected) {
@@ -220,14 +204,9 @@ export const PaymentStatusModal: React.FC<PaymentStatusModalProps> = ({
       }
 
       // Blindagem contra quitação parcial acidental:
-      // Com desconto marcado, receber menos QUITA o pedido — a diferença é
-      // abatida de propósito, não é saldo a cobrar.
-      const isPartial = !isDesconto && paidVal < totalSumToPay - 0.01;
-      // Arredonda na origem: subtracao de float gerava lixo como
-      // 130.40000000000146 gravado no metadata.
-      const valorDesconto = isDesconto
-        ? Math.max(0, Math.round((totalSumToPay - paidVal) * 100) / 100)
-        : 0;
+      const remainingCents = Math.max(0, Math.round(totalSumToPay * 100) - Math.round(paidVal * 100));
+      const isPartial = !isDesconto && remainingCents > 0;
+      const valorDesconto = isDesconto ? remainingCents / 100 : 0;
       const effectiveStatus: 'pending' | 'paid' | 'half_paid' = 
         status === 'pending' ? 'pending' : isPartial ? 'half_paid' : 'paid';
 
@@ -241,7 +220,15 @@ export const PaymentStatusModal: React.FC<PaymentStatusModalProps> = ({
         const txId = txTarget.id || txTarget.rawTx?.id;
         const remainingVal = Math.max(0, totalSumToPay - paidVal);
 
-        if (!isPartial || remainingVal <= 0.01) {
+        if (isInstallment(txTarget.rawTx || txTarget)) {
+          await settleInstallment(txId, {
+            amount: paidVal,
+            method: selectedMethod,
+            operator: operatorName,
+            paidAt: exactPaidAt,
+            withDiscount: isDesconto,
+          });
+        } else if (!isPartial || remainingVal <= 0.01) {
           // Quitação total da transação
           const { error: txErr } = await supabase
             .from('financial_transactions')
@@ -291,16 +278,6 @@ export const PaymentStatusModal: React.FC<PaymentStatusModalProps> = ({
           }
         }
 
-        // Sincroniza e dá baixa automática nos pedidos vinculados se for acordo
-        const txMeta = parseInstallmentMeta(txTarget.notes || (txTarget.rawTx ? txTarget.rawTx.notes : null));
-        if (txMeta.agreementId) {
-          await syncAgreementOrders(txMeta.agreementId, {
-            paidAt: exactPaidAt,
-            method: selectedMethod,
-            operator: operatorName,
-          });
-        }
-
         toast.success(
           isPartial
             ? `🟡 Sinal de R$ ${paidVal.toFixed(2)} registrado! Restante de R$ ${remainingVal.toFixed(2)} continua em cobrança.`
@@ -342,6 +319,10 @@ export const PaymentStatusModal: React.FC<PaymentStatusModalProps> = ({
       }
 
       // FLUXO B: Encomendas de Produção (tabela orders)
+      if (hasOrdersInAgreement) {
+        toast.error('Registre o recebimento nas parcelas do acordo.');
+        return;
+      }
       // 1. Atualiza todos os pedidos envolvidos no banco de dados
       for (const ord of targetOrders) {
         const { cleanNotes, metadata: existingMetadata } = parsePaymentMetadata(ord.notes);
@@ -376,10 +357,8 @@ export const PaymentStatusModal: React.FC<PaymentStatusModalProps> = ({
           .eq('id', ord.id);
       }
 
-      // 2. Sincroniza uma ÚNICA entrada financeira consolidada no Faturamento.
-      //    Pulada quando os pedidos pertencem a um acordo: quem representa esse
-      //    dinheiro e a parcela, e lancar aqui tambem duplicava o recebimento.
-      if (effectiveStatus !== 'pending' && paidVal > 0 && !todosEmAcordo) {
+      // 2. Sincroniza uma única entrada financeira consolidada no Faturamento.
+      if (effectiveStatus !== 'pending' && paidVal > 0) {
         const { data: authUser } = await supabase.auth.getUser();
         if (authUser?.user?.id) {
           const clientNameText = targetClient?.name || 'Cliente';
@@ -423,8 +402,6 @@ export const PaymentStatusModal: React.FC<PaymentStatusModalProps> = ({
           ? `🎉 Quitação coletiva de ${targetOrders.length} encomendas salva e sincronizada!` 
           : isPartial
           ? `🟡 Sinal de R$ ${paidVal.toFixed(2)} registrado! Restante continua em cobrança.`
-          : todosEmAcordo
-          ? `✅ Status atualizado. O valor não foi lançado no caixa porque já existe a parcela do acordo.`
           : valorDesconto > 0
           ? `🎉 Pedido #${targetOrders[0]?.order_number || ''} QUITADO com desconto de R$ ${valorDesconto.toFixed(2)}. Nada ficou pendente!`
           : `🎉 Quitação do Pedido #${targetOrders[0]?.order_number || ''} registrada com sucesso!`
@@ -588,13 +565,11 @@ export const PaymentStatusModal: React.FC<PaymentStatusModalProps> = ({
             </div>
           )}
 
-          {todosEmAcordo && (
+          {hasOrdersInAgreement && (
             <div className="p-3.5 rounded-2xl bg-sky-500/15 border border-sky-500/30 text-sky-200 text-xs space-y-1">
               <div className="font-black">🤝 Pedido dentro de um acordo</div>
               <p className="text-[11px] text-sky-200/80 leading-relaxed font-medium">
-                O recebimento deste pedido já é representado pela <strong>parcela do acordo</strong>.
-                Dar baixa aqui atualiza o status do pedido, mas <strong>não lança o valor no caixa de novo</strong> —
-                senão o mesmo dinheiro entraria duas vezes. Para registrar o recebimento, dê baixa na parcela.
+                Registre o recebimento da <strong>parcela do acordo</strong> no Hub de Cobranças.
               </p>
             </div>
           )}

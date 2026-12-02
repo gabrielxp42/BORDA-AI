@@ -7,7 +7,8 @@ import {
   MessageSquare, Image, FileText, QrCode, User, CheckCircle, Settings, Edit2, Star, Printer, Percent, Search
 } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
-import { calculateEmbroideryPrice } from '@/services/pricingEngine';
+import { calculateEmbroideryPrice, getOperationalUnitAddons, type PricingOptions } from '@/services/pricingEngine';
+import { parseMoneyInput } from '@/utils/moneyInput';
 import { EmbroideryDropzone, type EmbroideryParseState } from '../ui/EmbroideryDropzone';
 import { EmbroideryMetadataDetails } from '../ui/EmbroideryMetadataDetails';
 import { EmbroideryMetadata, isValidatedEmbroidery, embroideryProvenance } from '@/utils/embroideryParser';
@@ -38,6 +39,8 @@ interface InitialOrderData {
   orderId?: string;
   fullOrder?: any;
 }
+
+type ItemAddons = Omit<PricingOptions, 'stitchCount' | 'colorCount' | 'quantity'>;
 
 interface SmartCalculatorWorkflowProps {
   mode: 'modal' | 'standalone';
@@ -169,6 +172,7 @@ export const SmartCalculatorWorkflow: React.FC<SmartCalculatorWorkflowProps> = (
     unitPrice: number;
     totalPrice: number;
     manualUnitPrice?: number;
+    addons?: ItemAddons;
     matrixId?: string | null;
     embroideryMetadata?: EmbroideryMetadata;
     embroideryFile?: File;
@@ -177,6 +181,7 @@ export const SmartCalculatorWorkflow: React.FC<SmartCalculatorWorkflowProps> = (
     fromSavedOrder?: boolean;
   }[]>([]);
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
+  const [priceDraft, setPriceDraft] = useState<{ id: string; value: string } | null>(null);
   const [isAddingNewMatrix, setIsAddingNewMatrix] = useState(false);
 
   const formatPriceVal = (val: number) => {
@@ -203,6 +208,8 @@ export const SmartCalculatorWorkflow: React.FC<SmartCalculatorWorkflowProps> = (
 
   // Compute live price
   const canCalculate = !importBlocked && Number.isInteger(Number(stitchCount)) && Number(stitchCount) > 0 && Number.isInteger(Number(colorCount)) && Number(colorCount) > 0;
+  const selectedAddons = { chargeColorAddon, isBigHoop, isReadyPiece, isFringe, hasLaser, hasPress };
+  const unitAddons = getOperationalUnitAddons(rules);
   const calculation = !canCalculate ? {baseStitchCost: 0, operationalMarginAmount: 0, colorAddonAmount: 0, bigHoopAddonAmount: 0, readyPieceAddonAmount: 0, fringeAddonAmount: 0, laserAddonAmount: 0, pressAddonAmount: 0, unitPrice: 0, totalPrice: 0, breakdown: []} : calculateEmbroideryPrice(
     {
       stitchCount: Math.max(0, Number(stitchCount) || 0),
@@ -299,6 +306,7 @@ export const SmartCalculatorWorkflow: React.FC<SmartCalculatorWorkflowProps> = (
               setSelectedMatrixId(item.matrixId || null);
               setParsedMatrixMeta(item.embroideryMetadata || null);
               setLastParsedFile(item.embroideryMetadata?.name || null);
+              restoreItemAddons(item.addons);
             }
           }
         }
@@ -337,7 +345,7 @@ export const SmartCalculatorWorkflow: React.FC<SmartCalculatorWorkflowProps> = (
       setOrderItemsList(prev => prev.map(item => {
         if (item.id === selectedItemId) {
           const calcUnitPrice = entryMode === 'budget' ? calculation.unitPrice : 0;
-          const finalUnitPrice = item.manualUnitPrice !== undefined ? item.manualUnitPrice : (item.unitPrice !== undefined ? item.unitPrice : calcUnitPrice);
+          const finalUnitPrice = item.manualUnitPrice ?? calcUnitPrice;
           const newQty = Math.max(1, Number(quantity) || 1);
           return {
             ...item,
@@ -347,25 +355,27 @@ export const SmartCalculatorWorkflow: React.FC<SmartCalculatorWorkflowProps> = (
             quantity: newQty,
             unitPrice: finalUnitPrice,
             totalPrice: finalUnitPrice * newQty,
+            addons: selectedAddons,
             matrixId: selectedMatrixId
           };
         }
         return item;
       }));
     }
-  }, [matrixName, stitchCount, colorCount, quantity, calculation.unitPrice, calculation.totalPrice, selectedMatrixId, selectedItemId, entryMode, importBlocked]);
+  }, [matrixName, stitchCount, colorCount, quantity, calculation.unitPrice, selectedMatrixId, selectedItemId,
+    entryMode, importBlocked, chargeColorAddon, isBigHoop, isReadyPiece, isFringe, hasLaser, hasPress]);
 
   const handleManualUnitPriceChange = (id: string, value: string) => {
-    const numValue = value === '' ? undefined : Number(value);
+    setPriceDraft({ id, value });
+    const numValue = parseMoneyInput(value);
+    if (numValue === undefined) return;
     setOrderItemsList(prev => prev.map(item => {
       if (item.id === id) {
-        const newUnitPrice = numValue !== undefined ? numValue : undefined;
-        const finalUnitPrice = newUnitPrice !== undefined ? newUnitPrice : (item.id === selectedItemId ? calculation.unitPrice : item.unitPrice);
         return {
           ...item,
-          manualUnitPrice: newUnitPrice,
-          unitPrice: finalUnitPrice,
-          totalPrice: finalUnitPrice * item.quantity
+          manualUnitPrice: numValue,
+          unitPrice: numValue,
+          totalPrice: numValue * item.quantity
         };
       }
       return item;
@@ -374,12 +384,10 @@ export const SmartCalculatorWorkflow: React.FC<SmartCalculatorWorkflowProps> = (
 
   const handleItemQuantityChange = (id: string, value: string) => {
     const newQty = value === '' ? 1 : Math.max(1, parseInt(value, 10) || 1);
+    if (id === selectedItemId) setQuantity(newQty);
     setOrderItemsList(prev => prev.map(item => {
       if (item.id === id) {
         const finalUnitPrice = item.manualUnitPrice !== undefined ? item.manualUnitPrice : item.unitPrice;
-        if (item.id === selectedItemId) {
-          setQuantity(newQty);
-        }
         return {
           ...item,
           quantity: newQty,
@@ -388,6 +396,15 @@ export const SmartCalculatorWorkflow: React.FC<SmartCalculatorWorkflowProps> = (
       }
       return item;
     }));
+  };
+
+  const restoreItemAddons = (addons?: ItemAddons) => {
+    setChargeColorAddon(addons?.chargeColorAddon ?? true);
+    setIsBigHoop(addons?.isBigHoop ?? false);
+    setIsReadyPiece(addons?.isReadyPiece ?? false);
+    setIsFringe(addons?.isFringe ?? false);
+    setHasLaser(addons?.hasLaser ?? false);
+    setHasPress(addons?.hasPress ?? false);
   };
 
   const handleSelectItem = (item: any) => {
@@ -401,6 +418,7 @@ export const SmartCalculatorWorkflow: React.FC<SmartCalculatorWorkflowProps> = (
     setColorCount(item.colorCount ? item.colorCount : '');
     setQuantity(item.quantity);
     setSelectedMatrixId(item.matrixId || null);
+    restoreItemAddons(item.addons);
   };
 
   const handleAddNewItem = () => {
@@ -643,6 +661,7 @@ export const SmartCalculatorWorkflow: React.FC<SmartCalculatorWorkflowProps> = (
       unitPrice: finalUnitPrice,
       totalPrice: finalUnitPrice * pQuantity,
       manualUnitPrice: hasFixedPrice ? Number(matrix.fixed_price) : undefined,
+      addons: selectedAddons,
       matrixId: matrix.id
     };
 
@@ -681,7 +700,7 @@ export const SmartCalculatorWorkflow: React.FC<SmartCalculatorWorkflowProps> = (
       quantity: itemQuantity, chargeColorAddon, isBigHoop, isReadyPiece, isFringe, hasLaser, hasPress}, rules);
     const item = {id: crypto.randomUUID(), matrixName: meta.name, stitchCount: meta.stitches,
       colorCount: meta.colors, quantity: itemQuantity, unitPrice: price.unitPrice, totalPrice: price.totalPrice,
-      matrixId: null, embroideryMetadata: meta, embroideryFile: file};
+      matrixId: null, addons: selectedAddons, embroideryMetadata: meta, embroideryFile: file};
     setOrderItemsList(previous => [...previous.filter(existing => existing.matrixName || existing.stitchCount > 0), item]);
     handleSelectItem(item);
     toast.success('Matriz "' + meta.name + '" importada com dados conferidos.');
@@ -1719,11 +1738,11 @@ export const SmartCalculatorWorkflow: React.FC<SmartCalculatorWorkflowProps> = (
                                       <Edit2 className="h-3 w-3 opacity-30 group-hover:opacity-100 transition-opacity" style={{ color: settings.primaryColor }} />
                                       <span className="text-[10px] opacity-60">R$</span>
                                       <input
-                                        type={canViewPrices ? "number" : "text"}
-                                        step="0.01"
-                                        min="0"
-                                        value={canViewPrices ? (it.manualUnitPrice !== undefined ? it.manualUnitPrice.toFixed(2) : it.unitPrice.toFixed(2)) : '***'}
+                                        type="text"
+                                        inputMode="decimal"
+                                        value={canViewPrices ? (priceDraft?.id === it.id ? priceDraft.value : it.unitPrice.toFixed(2).replace('.', ',')) : '***'}
                                         onChange={(e) => canViewPrices && handleManualUnitPriceChange(it.id, e.target.value)}
+                                        onBlur={() => setPriceDraft(null)}
                                         onClick={(e) => e.stopPropagation()}
                                         readOnly={!canViewPrices}
                                         className={`w-16 bg-white/5 dark:bg-black/20 px-1 py-0.5 rounded-md border-b-2 text-right focus:outline-none transition-all [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${
@@ -1929,8 +1948,8 @@ export const SmartCalculatorWorkflow: React.FC<SmartCalculatorWorkflowProps> = (
                         { label: 'Camisa Fechada', badge: '+50%', state: isReadyPiece, setter: setIsReadyPiece, info: 'Fixação difícil' },
                         { label: 'Bastidor Grande', badge: '+30%', state: isBigHoop, setter: setIsBigHoop, info: 'Maior produção' },
                         { label: 'Fringe (3D)', badge: '+30%', state: isFringe, setter: setIsFringe, info: 'Efeito 3D' },
-                        { label: 'Corte Laser', badge: '+R$ 0,50', state: hasLaser, setter: setHasLaser, info: 'Corte contorno' },
-                        { label: 'Prensa Térmica', badge: '+R$ 0,50', state: hasPress, setter: setHasPress, info: 'Pré-fixação' },
+                        { label: 'Corte Laser', badge: `+${formatPriceVal(unitAddons.laser)}`, state: hasLaser, setter: setHasLaser, info: 'Corte contorno' },
+                        { label: 'Prensa Térmica', badge: `+${formatPriceVal(unitAddons.press)}`, state: hasPress, setter: setHasPress, info: 'Pré-fixação' },
                       ].map((addon, idx) => (
                         <button
                           key={idx}

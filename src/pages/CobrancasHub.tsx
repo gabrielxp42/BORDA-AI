@@ -6,14 +6,15 @@ import { useProfile } from '@/contexts/ProfileContext';
 import { useCompanySettings } from '@/contexts/CompanySettingsContext';
 import { printClientStatementPDF } from '@/services/pdfGenerator';
 import { sendEvolutionText } from '@/services/whatsappService';
-import { groupIntoAgreements, Agreement } from '@/services/installmentService';
+import { groupIntoAgreements, isInstallment, ordersCoveredByAgreements, settleInstallment, Agreement } from '@/services/installmentService';
 import { AgreementsPanel } from '@/components/billing/AgreementsPanel';
 import { AgreementDetailsModal } from '@/components/billing/AgreementDetailsModal';
 import { ChefeOverviewPanel } from '@/components/billing/ChefeOverviewPanel';
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
 import { detectarProblemas } from '@/services/hubHealthService';
 import { HubHealthModal } from '@/components/billing/HubHealthModal';
-import { parsePaymentMetadata } from '@/utils/paymentHelper';
+import { isOrderInAgreement, parsePaymentMetadata } from '@/utils/paymentHelper';
+import { fetchAllRows } from '@/utils/fetchAllRows';
 import { parseItemDescription } from '@/utils/itemDescription';
 import { formatCurrency } from '@/utils/currencyFormatter';
 import { format, differenceInDays, parseISO, addDays } from 'date-fns';
@@ -201,8 +202,8 @@ export const CobrancasHub: React.FC<CobrancasHubProps> = ({ isOpen, onClose }) =
       const userId = authData?.user?.id;
       if (!userId) return;
 
-      const [ordersRes, txsRes] = await Promise.all([
-        supabase
+      const [orders, pendingTransactions] = await Promise.all([
+        fetchAllRows((from, to) => supabase
           .from('orders')
           .select(`
             id, order_number, client_id, total_amount, payment_status, created_at, due_date, notes,
@@ -211,29 +212,27 @@ export const CobrancasHub: React.FC<CobrancasHubProps> = ({ isOpen, onClose }) =
           `)
           .eq('user_id', userId)
           .or('payment_status.neq.paid,payment_status.is.null')
-          .order('created_at', { ascending: true }),
+          .order('created_at', { ascending: true }).order('id').range(from, to)),
 
-        supabase
+        fetchAllRows((from, to) => supabase
           .from('financial_transactions')
           .select('*')
           .eq('user_id', userId)
           .eq('type', 'income')
           .eq('status', 'pending')
-          .order('due_date', { ascending: true })
+          .order('due_date', { ascending: true }).order('id').range(from, to))
       ]);
 
-      if (ordersRes.error) throw ordersRes.error;
+      const coveredOrderIds = ordersCoveredByAgreements(pendingTransactions);
 
       // Pedido já coberto por acordo de parcelamento não entra avulso aqui: quem
       // representa a dívida passa a ser a parcela do acordo.
-      const semDuplicidade = ((ordersRes.data as any) || []).filter((o: any) => {
-        if (o.payment_status === 'paid') return false;
-        if (o.payment_status === 'in_agreement') return false;
-        return !parsePaymentMetadata(o.notes).metadata.agreementId;
+      const semDuplicidade = orders.filter(o => {
+        return o.payment_status !== 'paid' && !isOrderInAgreement(o) && !coveredOrderIds.has(o.id);
       });
 
       // Filtra transações pendentes excluindo qualquer uma que já tenha sido quitada
-      const txs = ((txsRes.data as any) || []).filter((t: any) => {
+      const txs = pendingTransactions.filter(t => {
         if (t.status && t.status !== 'pending') return false;
         if (t.notes && typeof t.notes === 'string') {
           try {
@@ -244,7 +243,7 @@ export const CobrancasHub: React.FC<CobrancasHubProps> = ({ isOpen, onClose }) =
         return true;
       });
 
-      setPendingOrders(semDuplicidade);
+      setPendingOrders(semDuplicidade as unknown as PendingItem[]);
       setPendingTransactions(txs);
     } catch (err) {
       console.error('Erro ao carregar débitos e faturas:', err);
@@ -261,14 +260,12 @@ export const CobrancasHub: React.FC<CobrancasHubProps> = ({ isOpen, onClose }) =
       const userId = authData?.user?.id;
       if (!userId) return;
 
-      const { data: txs, error } = await supabase
+      const txs = await fetchAllRows((from, to) => supabase
         .from('financial_transactions')
         .select('*')
         .eq('user_id', userId)
         .eq('type', 'income')
-        .order('due_date', { ascending: true });
-
-      if (error) throw error;
+        .order('id').range(from, to));
 
       // Agrupa todas as transações de parcelas em acordos legíveis
       const agrupados = groupIntoAgreements(txs || []);
@@ -308,12 +305,18 @@ export const CobrancasHub: React.FC<CobrancasHubProps> = ({ isOpen, onClose }) =
     // 0ms Latência Otimista: esconde visualmente a parcela quitada na hora!
     setOptimisticSettledTxIds(prev => new Set(prev).add(txId));
     try {
-      const { error } = await supabase
-        .from('financial_transactions')
-        .update({ status: 'paid', updated_at: new Date().toISOString() })
-        .eq('id', txId);
-
+      const { data: tx, error } = await supabase.from('financial_transactions')
+        .select('category, notes').eq('id', txId).single();
       if (error) throw error;
+      if (isInstallment(tx)) {
+        await settleInstallment(txId);
+      } else {
+        const { error: updateError } = await supabase
+        .from('financial_transactions')
+        .update({ status: 'paid', date: toLocalDateInput(new Date()), updated_at: new Date().toISOString() })
+        .eq('id', txId);
+        if (updateError) throw updateError;
+      }
       toast.success('Lançamento a receber quitado e registrado no caixa!');
       window.dispatchEvent(new CustomEvent('borda_orders_changed'));
       fetchPendingData();

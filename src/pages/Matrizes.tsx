@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Layers, Plus, Search, FileCode, CheckCircle, Tag, Eye, ChevronDown, ChevronRight, User, FolderOpen, Folder, Download, Hash, Maximize2, Clock, X, HardDrive, AlertCircle, DollarSign, RefreshCw, Save, Edit2, Star, Minus } from 'lucide-react';
-import { Matrix } from '@/types/borda';
+import { Matrix, type MatrixVersion } from '@/types/borda';
 import { ClientSelect } from '../components/ui/ClientSelect';
 import { EmbroideryDropzone, type EmbroideryParseState } from '../components/ui/EmbroideryDropzone';
 import { EmbroideryMetadataDetails } from '../components/ui/EmbroideryMetadataDetails';
@@ -13,6 +13,9 @@ import { usePricing } from '@/contexts/PricingContext';
 import { calculateEmbroideryPrice } from '@/services/pricingEngine';
 import { formatCurrency } from '@/utils/currencyFormatter';
 import { toast } from 'sonner';
+import { fetchAllRows } from '@/utils/fetchAllRows';
+
+const normalizeMatrixSearch = (value: string) => value.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase().trim();
 
 export const Matrizes: React.FC = () => {
   const { settings } = useCompanySettings();
@@ -77,25 +80,19 @@ export const Matrizes: React.FC = () => {
         return;
       }
 
-      const { data: matricesData, error: mError } = await supabase
+      const matricesData = await fetchAllRows((from, to) => supabase
         .from('matrices')
-        .select('*, client:clients(*)')
-        .eq('user_id', userId);
+        .select('*, client:clients(*), matrix_versions:matrix_versions!matrix_versions_matrix_id_fkey(*)')
+        .eq('user_id', userId)
+        .order('id')
+        .order('version_number', { referencedTable: 'matrix_versions', ascending: false })
+        .range(from, to));
 
-      if (mError) throw mError;
-
-      const { data: versionsData } = await supabase
-        .from('matrix_versions')
-        .select('*');
-
-      const versionsList = versionsData || [];
-
-      const formatted = (matricesData || []).map((m: any) => {
-        const versions = versionsList.filter((v: any) => v.matrix_id === m.id);
+      const formatted = matricesData.map(m => {
+        const versions: MatrixVersion[] = m.matrix_versions || [];
         return {
           ...m,
-          matrix_versions: versions,
-          current_version: versions.find((v: any) => v.id === m.current_version_id) || versions[0],
+          current_version: versions.find(v => v.id === m.current_version_id) || versions[0],
         };
       });
 
@@ -114,23 +111,20 @@ export const Matrizes: React.FC = () => {
   };
 
   // Filter by tab and search
+  const searchQuery = normalizeMatrixSearch(searchTerm);
   const tabFilteredMatrices = matrices.filter((m) => {
+    if (searchQuery) return true;
     if (activeTab === 'clients') return !!m.client_id;
-    if (activeTab === 'global') return !m.client_id && m.category === 'Global';
+    if (activeTab === 'global') return !m.client_id;
     return true;
   });
 
-  const filteredMatrices = tabFilteredMatrices.filter(
-    (m) =>
-      m.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (m.client?.name && m.client.name.toLowerCase().includes(searchTerm.toLowerCase())) ||
-      (m.code && m.code.toLowerCase().includes(searchTerm.toLowerCase()))
-  );
+  const filteredMatrices = tabFilteredMatrices.filter(m => [m.name, m.client?.name, m.code]
+    .some(value => normalizeMatrixSearch(value || '').includes(searchQuery)));
 
   const groupedByClient = filteredMatrices.reduce((acc, m) => {
-    // Para a aba Global, não agrupamos por cliente, tudo vai para 'global'
-    const key = activeTab === 'global' ? 'global' : (m.client_id || 'sem-cliente');
-    const label = activeTab === 'global' ? 'Matrizes da Empresa' : (m.client?.name || 'Sem Cliente Vinculado');
+    const key = m.client_id || 'global';
+    const label = m.client_id ? m.client?.name || 'Cliente' : 'Matrizes da Empresa';
     if (!acc[key]) acc[key] = { label, matrices: [] };
     acc[key].matrices.push(m);
     return acc;
@@ -522,7 +516,7 @@ export const Matrizes: React.FC = () => {
         <div className="space-y-3">
           {clientKeys.map((clientKey) => {
             const group = groupedByClient[clientKey];
-            const isExpanded = activeTab === 'global' ? true : expandedClients.has(clientKey);
+            const isExpanded = Boolean(searchQuery) || clientKey === 'global' || expandedClients.has(clientKey);
             const count = group.matrices.length;
 
             const totalFolderMB = group.matrices.reduce((acc, m) => {
@@ -807,7 +801,7 @@ export const Matrizes: React.FC = () => {
                                     setSelectedFile(null); setParsedMetadata(null); setParseState('idle'); setPreviewUrl(undefined);
                                     setWidthMm(v?.width_mm ?? 0);
                                     setHeightMm(v?.height_mm ?? 0);
-                                    setFixedPrice(m.fixed_price !== null ? String(m.fixed_price).replace('.', ',') : '');
+                                    setFixedPrice(m.fixed_price == null ? '' : String(m.fixed_price).replace('.', ','));
                                     setFormat(v?.file_format || 'dst');
                                     setIsModalOpen(true);
                                   }}

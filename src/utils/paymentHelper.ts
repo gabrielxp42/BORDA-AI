@@ -27,9 +27,71 @@ export interface PaymentMetadata {
    *  não deve ser cobrado separadamente — quem representa a dívida é a parcela. */
   agreementId?: string;
   agreementCreatedAt?: string;
-  /** Desconto a vista concedido na baixa. A diferenca foi perdoada de propósito:
-   *  o pedido fica quitado e NAO gera saldo pendente no Hub de Cobrancas. */
+  agreementOriginalDeposit?: number;
+  agreementOriginalPaidAt?: string;
+  agreementSettledAt?: string;
+  /** Abatimento concedido na quitação à vista. */
   discountAmount?: number;
+}
+
+export interface OrderPaymentRecord {
+  id: string;
+  payment_status?: string | null;
+  total_amount?: number | string | null;
+  notes?: string | null;
+}
+
+export function isOrderInAgreement(order: Pick<OrderPaymentRecord, 'notes' | 'payment_status'>): boolean {
+  if (order.payment_status === 'in_agreement') return true;
+  const { metadata, cleanNotes } = parsePaymentMetadata(order.notes);
+  return (Boolean(metadata.agreementId) && !metadata.agreementSettledAt)
+    || (order.payment_status !== 'paid' && /\[ACORDO COMERCIAL|\[ACORDO_ATIVO|Vinculado ao Acordo/i.test(cleanNotes));
+}
+
+export function outstandingOrderAmount(order: OrderPaymentRecord): number {
+  const total = Number(order.total_amount || 0);
+  if (order.payment_status === 'paid' || isOrderInAgreement(order)) return 0;
+  if (order.payment_status !== 'half_paid') return total;
+  const { metadata } = parsePaymentMetadata(order.notes);
+  return Math.max(0, total - (metadata.depositAmount ?? total / 2));
+}
+
+export function getOrderCashReceipts(
+  order: OrderPaymentRecord & { created_at: string; payment_method?: string | null },
+  hasAgreementTransactions = false,
+): { amount: number; date: string; method?: string; isDeposit?: boolean }[] {
+  const { metadata, cleanNotes } = parsePaymentMetadata(order.notes);
+  const total = Number(order.total_amount || 0);
+  const method = order.payment_method || metadata.paymentMethod;
+  const date = metadata.paidAt || order.created_at;
+  const lastDeposit = [...(metadata.history || [])].reverse().find(entry => entry.status === 'half_paid');
+
+  if (hasAgreementTransactions || metadata.agreementId || order.payment_status === 'in_agreement'
+      || /\[ACORDO COMERCIAL|\[ACORDO_ATIVO|Vinculado ao Acordo/i.test(cleanNotes)) {
+    // Older settlements reused depositAmount and paidAt to distribute money from the agreement.
+    const originalDeposit = metadata.agreementOriginalDeposit ?? lastDeposit?.amount
+      ?? (order.payment_status === 'in_agreement' ? metadata.depositAmount : 0) ?? 0;
+    return originalDeposit > 0 ? [{
+      amount: originalDeposit,
+      date: metadata.agreementOriginalPaidAt || lastDeposit?.timestamp || metadata.paidAt || order.created_at,
+      method: lastDeposit?.method || metadata.paymentMethod || method,
+      isDeposit: true,
+    }] : [];
+  }
+
+  if (order.payment_status === 'half_paid') {
+    return [{ amount: metadata.depositAmount ?? total / 2, date, method, isDeposit: true }];
+  }
+  if (order.payment_status !== 'paid') return [];
+  const received = getOrderReceivedValue(order, metadata);
+  const deposit = metadata.depositAmount ?? 0;
+  if (deposit > 0 && deposit <= received && lastDeposit) {
+    return [
+      { amount: deposit, date: lastDeposit.timestamp, method: lastDeposit.method, isDeposit: true },
+      ...(deposit < received ? [{ amount: Math.round((received - deposit) * 100) / 100, date, method }] : []),
+    ];
+  }
+  return [{ amount: received, date, method }];
 }
 
 const METADATA_REGEX = /<!--PAYMENT_METADATA:([\s\S]*?)-->/;
@@ -144,7 +206,7 @@ export function formatOrderPaymentBadgeDetails(
   paymentMethodDb?: string,
   canViewPrices: boolean = true
 ): {
-  status: 'pending' | 'half_paid' | 'paid';
+  status: 'pending' | 'half_paid' | 'paid' | 'in_agreement';
   shortLabel: string;
   badgeSubtext: string;
   fullLabel: string;
@@ -158,6 +220,10 @@ export function formatOrderPaymentBadgeDetails(
   const method = paymentMethodDb || metadata.paymentMethod || '';
   const methodLabel = formatPaymentMethodName(method);
   const paymentNote = metadata.paymentNote || '';
+
+  if (isOrderInAgreement({ payment_status: paymentStatus, notes })) {
+    return { status: 'in_agreement', shortLabel: 'Em acordo', fullLabel: 'Em acordo', badgeSubtext: '', methodLabel };
+  }
 
   const paidDateStr = metadata.paidAt
     ? format(new Date(metadata.paidAt), "dd/MM 'às' HH:mm")

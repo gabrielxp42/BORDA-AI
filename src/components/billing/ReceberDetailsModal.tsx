@@ -7,6 +7,7 @@ import { formatCurrency } from '@/utils/currencyFormatter';
 import { PaymentStatusModal, calculateOrderPendingVal } from '@/components/orders/PaymentStatusModal';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
+import { isOrderInAgreement } from '@/utils/paymentHelper';
 
 interface ReceberDetailsModalProps {
   isOpen: boolean;
@@ -57,7 +58,7 @@ export const ReceberDetailsModal: React.FC<ReceberDetailsModalProps> = ({
     let grandPending = 0;
 
     pendingOrders
-      .filter(o => o.payment_status !== 'paid' && o.payment_status !== 'in_agreement' && !(o.notes && o.notes.includes('[ACORDO_ATIVO')))
+      .filter(o => o.payment_status !== 'paid' && !isOrderInAgreement(o))
       .forEach(o => {
         const created = new Date(o.created_at || Date.now());
         const monthStr = format(created, 'MM/yyyy');
@@ -112,7 +113,7 @@ export const ReceberDetailsModal: React.FC<ReceberDetailsModalProps> = ({
   // Filtered orders & transactions list
   const filteredItems = useMemo(() => {
     const ordersFormatted = pendingOrders
-      .filter(o => o.payment_status !== 'paid')
+      .filter(o => o.payment_status !== 'paid' && !isOrderInAgreement(o))
       .map(o => ({ ...o, isManualTx: false, isAgreementParcel: false }));
     
     const txFormatted = pendingTransactions

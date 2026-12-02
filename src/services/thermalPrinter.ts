@@ -26,6 +26,7 @@ export const printThermalReceipt = (order: OrderPDFData, canSeeFinancials: boole
   let statusText = 'PENDENTE';
   if (order.paymentStatus === 'paid') statusText = 'PAGO (100%)';
   if (order.paymentStatus === 'half_paid') statusText = 'SINAL (50%)';
+  if (order.paymentStatus === 'in_agreement') statusText = 'EM ACORDO';
 
   // Build Items HTML
   const itemsHtml = (order.items || []).map(item => {

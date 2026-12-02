@@ -20,16 +20,19 @@ import { toast } from 'sonner';
 import { GabiHeroWidget } from '@/components/gabi/GabiHeroWidget';
 import { formatCurrency } from '@/utils/currencyFormatter';
 import { parsePaymentMetadata, formatOrderPaymentBadgeDetails, getOrderReceivedValue } from '@/utils/paymentHelper';
-import { format, subMonths, startOfMonth, endOfMonth, isSameMonth } from 'date-fns';
+import { format, subMonths, isSameMonth } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import { ReceberDetailsModal } from '@/components/billing/ReceberDetailsModal';
+import { fetchAllRows } from '@/utils/fetchAllRows';
+import { parseLocalDate } from '@/utils/dateHelper';
+import { buildCashOverview } from '@/services/cashOverview';
 
 interface OrderRecord {
   id: string;
   order_number?: number;
   client_id: string;
   status: string;
-  payment_status: 'pending' | 'paid' | 'half_paid';
+  payment_status: 'pending' | 'paid' | 'half_paid' | 'in_agreement';
   payment_method?: string;
   total_amount: number;
   notes?: string;
@@ -45,6 +48,7 @@ export const Dashboard: React.FC = () => {
   const pc = settings.primaryColor;
 
   const [orders, setOrders] = useState<OrderRecord[]>([]);
+  const [cashTransactions, setCashTransactions] = useState<any[]>([]);
   const [matricesCount, setMatricesCount] = useState<number>(0);
   const [clientsCount, setClientsCount] = useState<number>(0);
   const [loading, setLoading] = useState(true);
@@ -63,23 +67,29 @@ export const Dashboard: React.FC = () => {
       const { data: authData } = await supabase.auth.getUser();
       const userId = authData?.user?.id;
 
-      const [matricesRes, clientsRes, ordersRes] = await Promise.all([
+      const [matricesRes, clientsRes, dashboardOrders, transactions] = await Promise.all([
         supabase.from('matrices').select('id', { count: 'exact', head: true }),
         supabase.from('clients').select('id', { count: 'exact', head: true }),
-        supabase
+        fetchAllRows((from, to) => supabase
           .from('orders')
           .select(`
             id, order_number, client_id, status, payment_status, payment_method, total_amount, notes, created_at, due_date,
             clients (id, name, phone, company_name)
           `)
-          .order('created_at', { ascending: false })
+          .order('created_at', { ascending: false }).order('id').range(from, to)),
+        canSeeFinancials && userId
+          ? fetchAllRows((from, to) => supabase.from('financial_transactions').select('*')
+              .eq('user_id', userId).eq('type', 'income').order('id').range(from, to))
+          : Promise.resolve([]),
       ]);
 
       setMatricesCount(matricesRes.count || 0);
       setClientsCount(clientsRes.count || 0);
-      setOrders((ordersRes.data as unknown as OrderRecord[]) || []);
+      setOrders(dashboardOrders as unknown as OrderRecord[]);
+      setCashTransactions(transactions);
     } catch (err) {
       console.error('Erro ao carregar dados do Dashboard:', err);
+      toast.error('Não foi possível atualizar a tela inicial.');
     } finally {
       setLoading(false);
     }
@@ -87,49 +97,42 @@ export const Dashboard: React.FC = () => {
 
   useEffect(() => {
     loadDashboardData();
+    window.addEventListener('borda_orders_changed', loadDashboardData);
 
     const channel = supabase
       .channel('realtime-dashboard-orders-v2')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, () => {
         loadDashboardData();
       })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'financial_transactions' }, () => {
+        if (canSeeFinancials) loadDashboardData();
+      })
       .subscribe();
 
     return () => {
       supabase.removeChannel(channel);
+      window.removeEventListener('borda_orders_changed', loadDashboardData);
     };
-  }, []);
+  }, [canSeeFinancials]);
+
+  const cashOverview = useMemo(() => buildCashOverview(orders, cashTransactions), [orders, cashTransactions]);
+  const currentMonth = new Date();
+  const receivedThisMonth = cashOverview.receipts.reduce((sum, receipt) => {
+    const date = parseLocalDate(receipt.date);
+    return date && isSameMonth(date, currentMonth) ? sum + receipt.amount : sum;
+  }, 0);
 
   // 1. CÁLCULO DE MÉTRICAS EXECUTIVAS (2 ANOS DE HISTÓRICO)
   const metrics = useMemo(() => {
-    let totalBilledAllTime = 0;
     let paidOrdersCount = 0;
-    let totalPendingReceivables = 0;
 
     let pendentesCount = 0;
     let inProductionCount = 0;
-    let unpaidOrdersCount = 0;
     let readyCount = 0;
     let deliveredCount = 0;
 
     orders.forEach(ord => {
-      const val = Number(ord.total_amount || 0);
-      const { metadata } = parsePaymentMetadata(ord.notes);
-
-      if (ord.payment_status === 'paid') {
-        // Liquido: desconto concedido na baixa nao conta como dinheiro que entrou.
-        totalBilledAllTime += getOrderReceivedValue(ord, metadata);
-        paidOrdersCount += 1;
-      } else if (ord.payment_status === 'half_paid') {
-        const deposit = metadata.depositAmount || val / 2;
-        totalBilledAllTime += deposit;
-        totalPendingReceivables += Math.max(0, val - deposit);
-        paidOrdersCount += 0.5;
-        unpaidOrdersCount += 1;
-      } else {
-        totalPendingReceivables += val;
-        unpaidOrdersCount += 1;
-      }
+      if (ord.payment_status === 'paid') paidOrdersCount += 1;
 
       // Status do Kanban / Pedido
       const st = (ord.status || '').toLowerCase();
@@ -144,18 +147,13 @@ export const Dashboard: React.FC = () => {
       }
     });
 
-    const averageTicket = paidOrdersCount > 0 ? totalBilledAllTime / Math.max(1, paidOrdersCount) : 0;
     const totalOrdersCount = orders.length;
 
     return {
-      totalBilledAllTime,
       totalOrdersCount,
-      paidOrdersCount: Math.floor(paidOrdersCount),
-      averageTicket,
-      totalPendingReceivables,
+      paidOrdersCount,
       pendentesCount,
       inProductionCount,
-      unpaidOrdersCount,
       readyCount,
       deliveredCount
     };
@@ -174,23 +172,20 @@ export const Dashboard: React.FC = () => {
     }
 
     orders.forEach(ord => {
-      if (!ord.created_at) return;
-      const key = format(new Date(ord.created_at), 'yyyy-MM');
-      if (monthsData[key]) {
-        const val = Number(ord.total_amount || 0);
-        const { metadata } = parsePaymentMetadata(ord.notes);
-
-        monthsData[key].pedidos += 1;
-        if (ord.payment_status === 'paid') {
-          monthsData[key].faturamento += getOrderReceivedValue(ord, metadata);
-        } else if (ord.payment_status === 'half_paid') {
-          monthsData[key].faturamento += (metadata.depositAmount || val / 2);
-        }
-      }
+      const createdAt = parseLocalDate(ord.created_at);
+      if (!createdAt) return;
+      const month = monthsData[format(createdAt, 'yyyy-MM')];
+      if (month) month.pedidos += 1;
+    });
+    cashOverview.receipts.forEach(receipt => {
+      const receivedAt = parseLocalDate(receipt.date);
+      if (!receivedAt) return;
+      const month = monthsData[format(receivedAt, 'yyyy-MM')];
+      if (month) month.faturamento += receipt.amount;
     });
 
     return Object.values(monthsData);
-  }, [orders]);
+  }, [orders, cashOverview.receipts]);
 
   // 3. TOP 5 CLIENTES VIPs (MAIORES COMPRADORES HISTÓRICOS)
   const topClients = useMemo(() => {
@@ -291,37 +286,37 @@ export const Dashboard: React.FC = () => {
           className="glass-panel p-5 rounded-3xl border border-slate-200 dark:border-white/10 hover:border-emerald-500/40 transition-all relative overflow-hidden group block"
         >
           <div className="flex items-center justify-between mb-3">
-            <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-zinc-400">Faturamento Acumulado</span>
+            <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-zinc-400">Recebido no mês</span>
             <div className="h-9 w-9 rounded-2xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center shrink-0">
               <DollarSign className="h-5 w-5" />
             </div>
           </div>
           <p className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white leading-none">
-            {loading ? '—' : formatCurrency(metrics.totalBilledAllTime, canSeeFinancials)}
+            {loading ? '—' : formatCurrency(receivedThisMonth, canSeeFinancials)}
           </p>
           <p className="text-[11px] text-emerald-500 font-bold mt-2.5 flex items-center gap-1">
-            <TrendingUp className="h-3.5 w-3.5" /> Total histórico recebido
+            <TrendingUp className="h-3.5 w-3.5" /> {format(currentMonth, 'MMMM yyyy', { locale: ptBR })}
           </p>
         </Link>
 
-        {/* Card 2: Ticket Médio por Pedido */}
-        <Link 
-          to="/faturamento"
-          className="glass-panel p-5 rounded-3xl border border-slate-200 dark:border-white/10 hover:border-purple-500/40 transition-all relative overflow-hidden group block"
+        <button
+          type="button"
+          onClick={() => { setReceberFilter('all'); setIsReceberModalOpen(true); }}
+          className="glass-panel p-5 rounded-3xl border border-slate-200 dark:border-white/10 hover:border-purple-500/40 transition-all relative overflow-hidden group block text-left"
         >
           <div className="flex items-center justify-between mb-3">
-            <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-zinc-400">Ticket Médio p/ Pedido</span>
+            <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-zinc-400">Em aberto</span>
             <div className="h-9 w-9 rounded-2xl bg-purple-500/15 text-purple-400 flex items-center justify-center shrink-0">
-              <Calculator className="h-5 w-5" />
+              <HandCoins className="h-5 w-5" />
             </div>
           </div>
           <p className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white leading-none">
-            {loading ? '—' : formatCurrency(metrics.averageTicket, canSeeFinancials)}
+            {loading ? '—' : formatCurrency(cashOverview.openAmount, canSeeFinancials)}
           </p>
           <p className="text-[11px] text-slate-500 dark:text-zinc-400 font-medium mt-2.5">
-            Média por pedido finalizado
+            Pedidos e parcelas a receber
           </p>
-        </Link>
+        </button>
 
         {/* Card 3: Total de Pedidos Produzidos */}
         <Link 
@@ -416,7 +411,7 @@ export const Dashboard: React.FC = () => {
           >
             <DollarSign className="h-5 w-5 text-rose-500 mx-auto mb-1.5 group-hover:scale-110 transition-transform" />
             <div className="text-xl sm:text-2xl font-black text-rose-600 dark:text-rose-400 leading-none">
-              {loading ? '—' : metrics.unpaidOrdersCount}
+              {loading ? '—' : cashOverview.openOrders.length}
             </div>
             <span className="text-[10px] font-black uppercase tracking-wider text-rose-600 dark:text-rose-400 mt-1.5 block">
               FALTAM PAGAR
@@ -633,14 +628,15 @@ export const Dashboard: React.FC = () => {
                       <span 
                         onClick={(e) => {
                           e.stopPropagation();
-                          setSelectedOrderForPayment(ord);
+                          if (badgeDetails.status !== 'in_agreement') setSelectedOrderForPayment(ord);
                         }}
                         className={`px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider border cursor-pointer hover:scale-105 transition-transform ${
+                          badgeDetails.status === 'in_agreement' ? 'bg-purple-500/20 text-purple-400 border-purple-500/30' :
                           badgeDetails.status === 'paid' ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30' :
                           badgeDetails.status === 'half_paid' ? 'bg-blue-500/20 text-blue-400 border-blue-500/30' :
                           'bg-amber-500/20 text-amber-400 border-amber-500/30'
                         }`}
-                        title="Clique para lançar pagamento"
+                        title={badgeDetails.status === 'in_agreement' ? 'Recebimentos nas parcelas do acordo' : 'Clique para lançar pagamento'}
                       >
                         {badgeDetails.shortLabel}
                       </span>
@@ -773,7 +769,8 @@ export const Dashboard: React.FC = () => {
       <ReceberDetailsModal
         isOpen={isReceberModalOpen}
         onClose={() => setIsReceberModalOpen(false)}
-        pendingOrders={orders.filter(o => o.payment_status !== 'paid')}
+        pendingOrders={cashOverview.openOrders}
+        pendingTransactions={cashOverview.pendingTransactions}
         canSeeFinancials={canSeeFinancials}
         onSelectClientForZap={(clientData) => {
           if (clientData.phone) {

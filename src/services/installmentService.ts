@@ -1,5 +1,6 @@
 import { supabase } from '@/integrations/supabase/client';
-import { parseLocalDate } from '@/utils/dateHelper';
+import { parseLocalDate, toLocalDateInput } from '@/utils/dateHelper';
+import { parsePaymentMetadata, serializePaymentMetadata } from '@/utils/paymentHelper';
 
 /**
  * ACORDOS DE PARCELAMENTO
@@ -30,6 +31,8 @@ export interface InstallmentMeta {
   associatedOrders?: string;
   associatedOrderIds?: string[];
   isDownPayment?: boolean;
+  partialReceipt?: boolean;
+  paidAt?: string;
   notifyGabi?: boolean;
   autoRemindDue?: boolean;
   reminderTiming?: string;
@@ -143,10 +146,10 @@ export function groupIntoAgreements(transactions: any[]): Agreement[] {
       });
 
       acordo.total += valor;
-      acordo.totalCount += 1;
+      if (!meta.partialReceipt) acordo.totalCount += 1;
       if (quitada) {
         acordo.paidTotal += valor;
-        acordo.paidCount += 1;
+        if (!meta.partialReceipt) acordo.paidCount += 1;
       } else {
         acordo.pendingTotal += valor;
       }
@@ -186,6 +189,15 @@ export function ordersCoveredByAgreements(transactions: any[]): Set<string> {
   return cobertos;
 }
 
+export function agreementStatusForOrder(
+  order: { id: string; notes?: string | null },
+  agreements: Agreement[],
+): boolean | undefined {
+  const { metadata } = parsePaymentMetadata(order.notes);
+  const references = agreements.filter(a => a.agreementId === metadata.agreementId || a.associatedOrderIds.includes(order.id));
+  return references.length ? references.some(a => !a.isSettled) : undefined;
+}
+
 /** Reagenda o vencimento de uma parcela. */
 export async function updateInstallmentDueDate(id: string, novaData: string): Promise<void> {
   const { error } = await supabase
@@ -204,171 +216,21 @@ export async function updateInstallmentAmount(id: string, valor: number): Promis
   if (error) throw error;
 }
 
-import { parsePaymentMetadata, serializePaymentMetadata } from '@/utils/paymentHelper';
-
-/** Sincroniza o status dos pedidos vinculados a um acordo conforme as parcelas são pagas. */
-export async function syncAgreementOrders(
-  agreementId: string,
-  opts?: { paidAt?: string; method?: string; operator?: string }
-): Promise<void> {
-  if (!agreementId) return;
-
-  try {
-    // 1. Busca todas as transações do acordo (parcelas e entrada)
-    const { data: txs, error: txErr } = await supabase
-      .from('financial_transactions')
-      .select('*')
-      .ilike('notes', `%${agreementId}%`);
-
-    if (txErr || !txs || txs.length === 0) return;
-
-    // 2. Coleta IDs de todos os pedidos associados
-    const associatedOrderIds = new Set<string>();
-    let totalAgreement = 0;
-    let totalPaid = 0;
-
-    txs.forEach(t => {
-      const meta = parseInstallmentMeta(t.notes);
-      if (meta.associatedOrderIds && Array.isArray(meta.associatedOrderIds)) {
-        meta.associatedOrderIds.forEach(id => associatedOrderIds.add(id));
-      }
-      const val = Number(t.amount || 0);
-      totalAgreement += val;
-      if (t.status === 'paid') {
-        totalPaid += val;
-      }
-    });
-
-    const orderIdList = Array.from(associatedOrderIds);
-    if (orderIdList.length === 0) return;
-
-    // 3. Busca os pedidos no Supabase
-    const { data: orders, error: ordErr } = await supabase
-      .from('orders')
-      .select('id, total_amount, payment_status, notes, order_number')
-      .in('id', orderIdList);
-
-    if (ordErr || !orders || orders.length === 0) return;
-
-    const isFullySettled = totalAgreement > 0 && (totalAgreement - totalPaid <= 0.01);
-    const quitadaEm = opts?.paidAt || new Date().toISOString();
-    const operator = opts?.operator || 'Sistema';
-    const method = opts?.method || 'pix';
-
-    if (isFullySettled) {
-      // Quitação total: todos os pedidos do acordo viram 'paid'
-      for (const ord of orders) {
-        const { cleanNotes, metadata } = parsePaymentMetadata(ord.notes);
-        await supabase
-          .from('orders')
-          .update({
-            payment_status: 'paid',
-            payment_method: method,
-            notes: serializePaymentMetadata(cleanNotes, {
-              ...metadata,
-              paidAt: quitadaEm,
-              paidByOperator: operator,
-              agreementId,
-              agreementCreatedAt: metadata.agreementCreatedAt || quitadaEm,
-            } as any),
-          })
-          .eq('id', ord.id);
-      }
-    } else if (totalPaid > 0.01) {
-      // Baixa proporcional progressiva nos pedidos conforme o saldo pago
-      let pool = totalPaid;
-      for (const ord of orders) {
-        const ordVal = Number(ord.total_amount || 0);
-        const { cleanNotes, metadata } = parsePaymentMetadata(ord.notes);
-
-        if (pool >= ordVal - 0.01 && ordVal > 0) {
-          // Este pedido foi 100% coberto pelo valor já pago do acordo
-          pool -= ordVal;
-          await supabase
-            .from('orders')
-            .update({
-              payment_status: 'paid',
-              payment_method: method,
-              notes: serializePaymentMetadata(cleanNotes, {
-                ...metadata,
-                paidAt: quitadaEm,
-                paidByOperator: operator,
-                agreementId,
-              } as any),
-            })
-            .eq('id', ord.id);
-        } else if (pool > 0.01 && ordVal > 0) {
-          // Cobertura parcial deste pedido
-          const partialDeposit = Math.round(pool * 100) / 100;
-          pool = 0;
-          await supabase
-            .from('orders')
-            .update({
-              payment_status: 'half_paid',
-              payment_method: method,
-              notes: serializePaymentMetadata(cleanNotes, {
-                ...metadata,
-                depositAmount: partialDeposit,
-                paidAt: quitadaEm,
-                paidByOperator: operator,
-                agreementId,
-              } as any),
-            })
-            .eq('id', ord.id);
-        } else {
-          // Ainda não coberto pelos pagamentos efetuados
-          await supabase
-            .from('orders')
-            .update({
-              payment_status: 'in_agreement',
-              notes: serializePaymentMetadata(cleanNotes, {
-                ...metadata,
-                agreementId,
-              } as any),
-            })
-            .eq('id', ord.id);
-        }
-      }
-    }
-  } catch (err) {
-    console.error('Erro ao sincronizar pedidos do acordo:', err);
-  }
-}
-
-/** Dá baixa numa parcela, registrando quando e por quem e sincronizando pedidos. */
 export async function settleInstallment(
   id: string,
-  opts?: { paidAt?: string; method?: string; operator?: string }
+  opts?: { paidAt?: string; method?: string; operator?: string; amount?: number; withDiscount?: boolean },
 ): Promise<void> {
-  const { data: atual } = await supabase
-    .from('financial_transactions')
-    .select('notes')
-    .eq('id', id)
-    .maybeSingle();
-
-  const meta = parseInstallmentMeta(atual?.notes);
-  const quitadaEm = opts?.paidAt || new Date().toISOString();
-
-  const { error } = await supabase
-    .from('financial_transactions')
-    .update({
-      status: 'paid',
-      date: quitadaEm,
-      payment_method: opts?.method,
-      notes: JSON.stringify({ ...meta, paidAt: quitadaEm, paidByOperator: opts?.operator }),
-    })
-    .eq('id', id);
-
+  const paidAt = opts?.paidAt || new Date().toISOString();
+  const { error } = await supabase.rpc('settle_installment', {
+    p_id: id,
+    p_amount: opts?.amount ?? null,
+    p_date: toLocalDateInput(paidAt),
+    p_paid_at: paidAt,
+    p_method: opts?.method ?? null,
+    p_operator: opts?.operator ?? null,
+    p_with_discount: opts?.withDiscount ?? false,
+  });
   if (error) throw error;
-
-  // Sincroniza e dá baixa automática nos pedidos vinculados
-  if (meta.agreementId) {
-    await syncAgreementOrders(meta.agreementId, {
-      paidAt: quitadaEm,
-      method: opts?.method,
-      operator: opts?.operator,
-    });
-  }
 }
 
 /** Remove um acordo inteiro (todas as parcelas ainda em aberto) e restaura pedidos. */

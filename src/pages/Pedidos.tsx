@@ -17,7 +17,7 @@ import { OrderDetailsModal } from '@/components/orders/OrderDetailsModal';
 import { PedidoGridCard } from '@/components/orders/PedidoGridCard';
 import { CollectionActionModal } from '@/components/orders/CollectionActionModal';
 import { toast } from 'sonner';
-import { parsePaymentMetadata } from '@/utils/paymentHelper';
+import { isOrderInAgreement, parsePaymentMetadata } from '@/utils/paymentHelper';
 import { sendEvolutionText, getWhatsAppWebLink, formatWhatsAppNumber } from '@/services/whatsappService';
 import { useBackgroundTasks } from '@/hooks/useBackgroundTasks';
 import { printOrderReceipt } from '@/services/pdfGenerator';
@@ -36,7 +36,7 @@ interface Order {
   order_number?: number;
   client_id: string;
   status: string;
-  payment_status: 'pending' | 'paid' | 'half_paid';
+  payment_status: 'pending' | 'paid' | 'half_paid' | 'in_agreement';
   payment_method?: string;
   total_amount: number;
   due_date?: string;
@@ -108,6 +108,10 @@ export const Pedidos: React.FC = () => {
 
   const handleCobrarPedido = async (order: Order, e?: React.MouseEvent) => {
     e?.stopPropagation();
+    if (isOrderInAgreement(order)) {
+      toast.info('Use o Hub de Cobranças para cobrar as parcelas do acordo.');
+      return;
+    }
     setSelectedOrderForCobrar(order);
   };
 
@@ -457,6 +461,7 @@ export const Pedidos: React.FC = () => {
             /* Modo 2: LISTA / ACORDEON */
             <div className="space-y-3">
               {filteredOrders.map(order => {
+                const inAgreement = isOrderInAgreement(order);
                 const isPaid = order.payment_status === 'paid';
                 const isHalf = order.payment_status === 'half_paid';
                 const isExpanded = !!expandedOrderIds[order.id];
@@ -552,20 +557,25 @@ export const Pedidos: React.FC = () => {
                           {/* Botão de Status */}
                           <button
                             type="button"
+                            disabled={inAgreement}
                             onClick={(e) => {
                               e.stopPropagation();
                               setSelectedOrderForStatus(order);
                             }}
-                            title="Gerenciar pagamento"
+                            title={inAgreement ? 'Este pedido é cobrado nas parcelas do acordo' : 'Gerenciar pagamento'}
                             className={`px-3 py-1 rounded-xl text-[10px] font-black uppercase tracking-wider border transition-all flex items-center gap-1.5 cursor-pointer ${
-                              isPaid
+                              inAgreement
+                                ? 'bg-purple-500/10 text-purple-600 dark:text-purple-400 border-purple-500/30 disabled:cursor-default'
+                                : isPaid
                                 ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30 hover:bg-emerald-500/20'
                                 : isHalf
                                 ? 'bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/30 hover:bg-blue-500/20'
                                 : 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/30 hover:bg-rose-500/20'
                             }`}
                           >
-                            {isPaid ? (
+                            {inAgreement ? (
+                              <><Clock className="h-3 w-3" /> EM ACORDO</>
+                            ) : isPaid ? (
                               <><CheckCircle2 className="h-3 w-3" /> PAGO</>
                             ) : isHalf ? (
                               <><Clock className="h-3 w-3" /> SINAL 50%</>
@@ -575,14 +585,14 @@ export const Pedidos: React.FC = () => {
                           </button>
 
                           {/* Botão ⚡ Cobrar (Segundo Plano) */}
-                          <button
+                          {!inAgreement && <button
                             type="button"
                             onClick={(e) => handleCobrarPedido(order, e)}
                             title="Enviar cobrança automática via WhatsApp"
                             className="px-3 py-1 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-[10px] font-black uppercase tracking-wider shadow-md shadow-orange-500/20 flex items-center gap-1 cursor-pointer transition-all active:scale-95"
                           >
                             ⚡ Cobrar
-                          </button>
+                          </button>}
 
                           {/* Valor do Pedido (Visível se canSeeFinancials) */}
                           <div className="text-right">

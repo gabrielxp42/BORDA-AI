@@ -62,8 +62,9 @@ import { format, startOfMonth, endOfMonth, subMonths, eachMonthOfInterval, eachD
 import { ptBR } from 'date-fns/locale';
 import { toast } from 'sonner';
 import { formatCurrency } from '@/utils/currencyFormatter';
-import { parsePaymentMetadata, formatPaymentMethodName, isOrderLinkedTx, getOrderReceivedValue, getOrderNetValue } from '@/utils/paymentHelper';
-import { isInstallment, parseInstallmentMeta, updateInstallmentDueDate } from '@/services/installmentService';
+import { getOrderCashReceipts, getOrderNetValue, isOrderInAgreement, outstandingOrderAmount, parsePaymentMetadata, formatPaymentMethodName, isOrderLinkedTx } from '@/utils/paymentHelper';
+import { isInstallment, ordersCoveredByAgreements, parseInstallmentMeta, updateInstallmentDueDate } from '@/services/installmentService';
+import { fetchAllRows } from '@/utils/fetchAllRows';
 import { syncLocalToCloud } from '@/utils/cloudSync';
 
 interface ClientBillingData {
@@ -111,28 +112,22 @@ export const Faturamento: React.FC = () => {
 
   // Histórico Consolidado de Todas as Entradas do Caixa (Pedidos pagos/sinais + Transações Manuais)
   const allIncomeEntries = useMemo(() => {
-    const orderEntries = allTimePaidOrders.map(o => {
+    const coveredOrderIds = ordersCoveredByAgreements(financialTransactions);
+    const orderEntries = allTimePaidOrders.flatMap(o => {
       const { metadata } = parsePaymentMetadata(o.notes);
-      const isHalf = o.payment_status === 'half_paid';
-      const amountVal = isHalf 
-        ? (metadata.depositAmount || Number(o.total_amount || 0) * 0.5) 
-        : Number(o.total_amount || 0);
-      const methodStr = formatPaymentMethodName(o.payment_method || metadata.paymentMethod || 'Dinheiro');
-      const dateStr = metadata.paidAt || o.created_at;
-
-      return {
-        id: `order-${o.id}`,
-        date: new Date(dateStr),
+      return getOrderCashReceipts(o, coveredOrderIds.has(o.id)).map((receipt, index) => ({
+        id: `order-${o.id}-${index}`,
+        date: new Date(receipt.date),
         title: `Pedido #${o.order_number || o.id.slice(0, 4)} - ${o.clients?.name || 'Cliente Geral'}`,
         isOrder: true,
-        orderStatus: o.payment_status,
-        paymentMethod: methodStr || 'PIX / Dinheiro',
+        orderStatus: receipt.isDeposit ? 'half_paid' : 'paid',
+        paymentMethod: formatPaymentMethodName(receipt.method || 'Dinheiro'),
         profileName: metadata.paymentNote?.includes('Perfil:') ? metadata.paymentNote : (o.created_by_profile || 'Atendimento'),
-        amount: amountVal,
+        amount: receipt.amount,
         orderTotal: Number(o.total_amount || 0),
         category: undefined as string | undefined,
         originalOrder: o
-      };
+      }));
     });
 
     // Só entra no histórico de caixa o que já foi efetivamente recebido.
@@ -147,9 +142,7 @@ export const Faturamento: React.FC = () => {
       .filter(t => {
         if (t.type !== 'income') return false;
         if (t.status && t.status !== 'paid') return false;
-        if (t.order_id && idsDePedidosJaListados.has(t.order_id)) return false;
-        if (isOrderLinkedTx(t, idsDePedidosJaListados)) return false;
-        return true;
+        return isInstallment(t) || !isOrderLinkedTx(t, idsDePedidosJaListados);
       })
       .map(t => {
         const ehParcela = isInstallment(t);
@@ -159,7 +152,7 @@ export const Faturamento: React.FC = () => {
           // A coluna `date` é do tipo DATE: só o dia sobrevive. Ancoramos ao
           // meio-dia local (parseLocalDate) para não cair no dia anterior, e
           // tiramos a hora do created_at, que é timestamptz de verdade.
-          date: combineDayAndTime(t.date, t.created_at),
+          date: combineDayAndTime(t.date, meta.paidAt || t.created_at),
           title: t.description || 'Receita Direta de Caixa',
           isOrder: false,
           isInstallment: ehParcela,
@@ -181,6 +174,7 @@ export const Faturamento: React.FC = () => {
 
   // Cálculo Detalhado do Saldo A Receber (Agrupado por Mês Atual, Mês Passado, Histórico e Top Devedores)
   const pendingBreakdown = useMemo(() => {
+    const coveredOrderIds = ordersCoveredByAgreements(financialTransactions);
     const now = new Date();
     const currentMonthStr = format(now, 'MM/yyyy');
     const lastMonthStr = format(subMonths(now, 1), 'MM/yyyy');
@@ -195,10 +189,10 @@ export const Faturamento: React.FC = () => {
     const clientMap: Record<string, { id: string; name: string; phone: string; totalPending: number; count: number; orders: any[] }> = {};
 
     allTimePendingOrders.forEach(o => {
+      if (coveredOrderIds.has(o.id)) return;
       const created = new Date(o.created_at || Date.now());
       const monthStr = format(created, 'MM/yyyy');
-      const total = Number(o.total_amount || 0);
-      const pendingVal = o.payment_status === 'half_paid' ? total * 0.5 : total;
+      const pendingVal = outstandingOrderAmount(o);
 
       if (monthStr === currentMonthStr) {
         currentMonthPending += pendingVal;
@@ -234,16 +228,17 @@ export const Faturamento: React.FC = () => {
       olderCount,
       topDebtors
     };
-  }, [allTimePendingOrders]);
+  }, [allTimePendingOrders, financialTransactions]);
 
   // Lista 100% Unificada de Todas as Pendências e Faturamentos A Receber:
   // Combina Faturas de Pedidos em Aberto + Parcelas de Acordos + Entradas Futuras Manuais
   const allUnifiedPendingItems = useMemo(() => {
     // 1. Pedidos normais pendentes
-    const orderItems = allTimePendingOrders.map(o => {
+    const coveredOrderIds = ordersCoveredByAgreements(financialTransactions);
+    const orderItems = allTimePendingOrders.filter(o => !coveredOrderIds.has(o.id)).map(o => {
       const totalVal = Number(o.total_amount || 0);
       const isHalf = o.payment_status === 'half_paid';
-      const pendingVal = isHalf ? totalVal * 0.5 : totalVal;
+      const pendingVal = outstandingOrderAmount(o);
       const dueInfo = o.due_date ? (() => {
         const d = parseLocalDate(o.due_date);
         if (!d) return { status: 'no_date' as const, diff: 0 };
@@ -422,11 +417,11 @@ export const Faturamento: React.FC = () => {
         await syncLocalToCloud(true);
 
         // Busca 100% da fonte de verdade: Supabase
-        const { data: cloudTxs } = await supabase
+        const cloudTxs = await fetchAllRows((from, to) => supabase
           .from('financial_transactions')
           .select('*')
           .eq('user_id', userId)
-          .order('created_at', { ascending: false });
+          .order('created_at', { ascending: false }).order('id').range(from, to));
 
         const txs = (cloudTxs || []) as FinancialTransaction[];
 
@@ -577,49 +572,41 @@ export const Faturamento: React.FC = () => {
       setRawOrders(orders || []);
 
       // Buscar A Receber Acumulado (histórico completo de pedidos pendentes)
-      const { data: pendingOrders } = await supabase
+      const pendingOrders = await fetchAllRows((from, to) => supabase
         .from('orders')
         .select(`
           id, order_number, status, total_amount, payment_status, created_at, notes, due_date,
           clients (id, name, phone, company_name)
         `)
         .eq('user_id', userId)
-        .or('payment_status.neq.paid,payment_status.is.null');
+        .or('payment_status.neq.paid,payment_status.is.null')
+        .order('id').range(from, to));
 
       // Oculta da lista "A Receber" os pedidos individuais que já fazem parte de um Acordo Comercial!
       // Assim o saldo não fica duplicado e apenas a conta do Acordo é exibida no A Receber.
-      const unagreedOrders = (pendingOrders || []).filter(o => {
-        const notesStr = o.notes || '';
-        if (notesStr.includes('[ACORDO COMERCIAL') || notesStr.includes('agreementId') || notesStr.includes('Vinculado ao Acordo')) {
-          return false;
-        }
-        return true;
-      });
-      setAllTimePendingOrders(unagreedOrders);
+      setAllTimePendingOrders(pendingOrders.filter(o => !isOrderInAgreement(o)));
 
       // Buscar histórico completo de todas as entradas/recebimentos (pedidos pagos ou com sinal)
-      const { data: paidOrders } = await supabase
+      const paidOrders = await fetchAllRows((from, to) => supabase
         .from('orders')
         .select(`
           id, order_number, status, total_amount, payment_status, payment_method, created_at, notes, due_date,
           clients (id, name, phone, company_name)
         `)
         .eq('user_id', userId)
-        .in('payment_status', ['paid', 'half_paid'])
-        .order('created_at', { ascending: false });
+        .in('payment_status', ['paid', 'half_paid', 'in_agreement'])
+        .order('id').range(from, to));
 
       setAllTimePaidOrders(paidOrders || []);
 
       // Re-sincronizar lançamentos financeiros manuais do banco em tempo real
-      const { data: updatedTxs } = await supabase
+      const updatedTxs = await fetchAllRows((from, to) => supabase
         .from('financial_transactions')
         .select('*')
         .eq('user_id', userId)
-        .order('created_at', { ascending: false });
+        .order('created_at', { ascending: false }).order('id').range(from, to));
 
-      if (updatedTxs) {
-        setFinancialTransactions(updatedTxs);
-      }
+      setFinancialTransactions(updatedTxs);
 
       let gTotal = 0;
       let pTotal = 0;
@@ -692,10 +679,9 @@ export const Faturamento: React.FC = () => {
   const targetMonthStart = startOfMonth(targetDate);
   const targetMonthEnd = endOfMonth(targetDate);
 
-  const { manualExpenses, manualIncomes, manualIncomesPaid } = useMemo(() => {
+  const { manualExpenses, manualIncomes } = useMemo(() => {
     let expSum = 0;
     let incSum = 0;
-    let incPaidSum = 0;
 
     const idsDePedidosJaListados = new Set(allTimePaidOrders.map(o => o.id));
 
@@ -705,39 +691,18 @@ export const Faturamento: React.FC = () => {
         if (t.type === 'expense') {
           expSum += Number(t.amount || 0);
         } else if (t.type === 'income') {
-          if (isOrderLinkedTx(t, idsDePedidosJaListados)) return;
-
-          const amt = Number(t.amount || 0);
-          incSum += amt;
-          if (!t.status || t.status === 'paid') {
-            incPaidSum += amt;
-          }
+          if (isInstallment(t) || isOrderLinkedTx(t, idsDePedidosJaListados)) return;
+          incSum += Number(t.amount || 0);
         }
       }
     });
 
-    return { manualExpenses: expSum, manualIncomes: incSum, manualIncomesPaid: incPaidSum };
+    return { manualExpenses: expSum, manualIncomes: incSum };
   }, [financialTransactions, selectedMonthOffset, allTimePaidOrders]);
 
-  // Total de Pedidos Pagos no Mês Selecionado pela Data do Pagamento (Regime de Caixa Efetivo)
-  const paidTotalInMonth = useMemo(() => {
-    let sum = 0;
-    allTimePaidOrders.forEach(o => {
-      const { metadata } = parsePaymentMetadata(o.notes);
-      const dateStr = metadata.paidAt || o.created_at;
-      if (dateStr) {
-        const paidDate = new Date(dateStr);
-        if (paidDate >= targetMonthStart && paidDate <= targetMonthEnd) {
-          // Honra o desconto a vista: o que entrou em caixa e o liquido.
-          sum += getOrderReceivedValue(o, metadata);
-        }
-      }
-    });
-    return sum;
-  }, [allTimePaidOrders, selectedMonthOffset]);
-
-  // Total Recebido em Caixa Unificado (Pedidos Pagos na data do pagamento + Entradas Manuais Quitadas no mês)
-  const effectivePaidTotal = paidTotalInMonth + manualIncomesPaid;
+  const effectivePaidTotal = allIncomeEntries
+    .filter(entry => entry.date >= targetMonthStart && entry.date <= targetMonthEnd)
+    .reduce((sum, entry) => sum + entry.amount, 0);
 
   // DRE Sintético do Mês
   const totalRevenue = grandTotal + manualIncomes;
@@ -1975,7 +1940,7 @@ export const Faturamento: React.FC = () => {
                                   ? 'bg-cyan-500/20 text-cyan-400 border border-cyan-500/30'
                                   : 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
                               }`}>
-                                {entry.orderStatus === 'half_paid' ? '⚡ Sinal 50%' : '✅ Quitação 100%'}
+                                {entry.orderStatus === 'half_paid' ? '⚡ Sinal' : '✅ Quitação'}
                               </span>
                             )}
                             <span className="px-2 py-0.5 rounded-full text-[9px] font-bold bg-white/10 text-zinc-300 border border-white/10">
@@ -2031,7 +1996,7 @@ export const Faturamento: React.FC = () => {
             </div>
           </div>
           <h2 className="text-xl font-black text-emerald-400">
-            {formatCurrency(paidTotal, permissions?.canSeeFinancials ?? true)}
+            {formatCurrency(effectivePaidTotal, permissions?.canSeeFinancials ?? true)}
           </h2>
           <span className="inline-block text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 mt-1">
             {paidPercentage}% Liquidado
@@ -2047,7 +2012,7 @@ export const Faturamento: React.FC = () => {
             </div>
           </div>
           <h2 className="text-xl font-black text-amber-400">
-            {formatCurrency(pendingTotal, permissions?.canSeeFinancials ?? true)}
+            {formatCurrency(unifiedSummary.totalGeral, permissions?.canSeeFinancials ?? true)}
           </h2>
           <p className="text-[11px] text-zinc-400 mt-1">
             Faturas em aberto

@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 // O util e TS puro sem imports: transpila o suficiente removendo tipos.
 const src = readFileSync(new URL('../src/utils/itemDescription.ts', import.meta.url), 'utf8');
 const js = src
-  .replace(/export interface [\s\S]*?\n}\n/g, '')
+  .replace(/export interface [\s\S]*?\r?\n}\r?\n/g, '')
   .replace(/: Array<\{ pontos: number; cores: number \}>/g, '')
   .replace(/\?: string \| null/g, '')
   .replace(/: DescricaoItem/g, '')

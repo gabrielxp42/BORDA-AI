@@ -47,7 +47,7 @@ export interface Order {
   order_number?: number;
   client_id: string;
   status: string;
-  payment_status: 'pending' | 'paid' | 'half_paid';
+  payment_status: 'pending' | 'paid' | 'half_paid' | 'in_agreement';
   payment_method?: string;
   total_amount: number;
   due_date?: string;

@@ -26,6 +26,13 @@ export interface PricingCalculationResult {
   breakdown: { label: string; amount: number; percentage?: number }[];
 }
 
+export function getOperationalUnitAddons(rules: PricingRule[]) {
+  return {
+    laser: Number(rules.find(r => r.name.toLowerCase().includes('laser'))?.value ?? 0),
+    press: Number(rules.find(r => r.name.toLowerCase().includes('prensa'))?.value ?? 0),
+  };
+}
+
 export function calculateEmbroideryPrice(
   options: PricingOptions,
   rules: PricingRule[]
@@ -99,17 +106,9 @@ export function calculateEmbroideryPrice(
     fringeAddonAmount = currentSubtotal * (Number(rule.value) / 100);
   }
 
-  let laserAddonAmount = 0;
-  if (hasLaser) {
-    const rule = rules.find((r) => r.name.toLowerCase().includes('laser')) || { value: 0 };
-    laserAddonAmount = Number(rule.value);
-  }
-
-  let pressAddonAmount = 0;
-  if (hasPress) {
-    const rule = rules.find((r) => r.name.toLowerCase().includes('prensa')) || { value: 0 };
-    pressAddonAmount = Number(rule.value);
-  }
+  const unitAddons = getOperationalUnitAddons(rules);
+  const laserAddonAmount = hasLaser ? unitAddons.laser : 0;
+  const pressAddonAmount = hasPress ? unitAddons.press : 0;
 
   const unitPrice =
     currentSubtotal +

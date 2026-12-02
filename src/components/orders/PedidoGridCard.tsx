@@ -32,7 +32,7 @@ interface Order {
   order_number?: number;
   client_id: string;
   status: string;
-  payment_status: 'pending' | 'paid' | 'half_paid';
+  payment_status: 'pending' | 'paid' | 'half_paid' | 'in_agreement';
   payment_method?: string;
   total_amount: number;
   due_date?: string;
@@ -136,6 +136,14 @@ const PedidoGridCardComponent: React.FC<PedidoGridCardProps> = ({
   }, [order.payment_status, order.total_amount, order.notes, order.payment_method, canSeeFinancials]);
 
   const paymentBadge = useMemo(() => {
+    if (paymentDetails.status === 'in_agreement') {
+      return {
+        label: paymentDetails.shortLabel,
+        subtext: paymentDetails.badgeSubtext,
+        className: 'border-purple-500/40 bg-purple-500/10 text-purple-400',
+        icon: HandCoins,
+      };
+    }
     if (paymentDetails.status === 'paid') {
       return {
         label: paymentDetails.shortLabel,
@@ -338,7 +346,7 @@ const PedidoGridCardComponent: React.FC<PedidoGridCardProps> = ({
 
               {/* Badge de Status Financeiro (Pill de 1 Linha Limpa) */}
               <div 
-                onClick={(e) => { e.stopPropagation(); onOpenStatusModal(order); }}
+                onClick={(e) => { e.stopPropagation(); if (paymentDetails.status !== 'in_agreement') onOpenStatusModal(order); }}
                 title={paymentBadge.subtext ? `${paymentBadge.label} (${paymentBadge.subtext})` : paymentBadge.label}
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-extrabold uppercase tracking-wider border transition-transform hover:scale-105 cursor-pointer whitespace-nowrap ${paymentBadge.className}`}
               >
@@ -592,12 +600,12 @@ const PedidoGridCardComponent: React.FC<PedidoGridCardProps> = ({
             </div>
 
             {/* Botão de Cobrar/WhatsApp Destacado */}
-            <button
+            {paymentDetails.status !== 'in_agreement' && <button
               onClick={(e) => onCobrarOrder(order)}
               className="px-3 py-1.5 rounded-xl bg-purple-600/10 dark:bg-purple-500/20 text-purple-600 dark:text-purple-300 hover:bg-purple-600 dark:hover:bg-purple-500 hover:text-white border border-purple-500/30 text-xs font-bold transition-all flex items-center gap-1.5 shadow-sm whitespace-nowrap"
             >
               <Send className="h-3.5 w-3.5" /> Cobrar
-            </button>
+            </button>}
           </div>
         </div>
         </div>

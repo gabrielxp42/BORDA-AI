@@ -11,7 +11,7 @@ export interface OrderPDFData {
   clientName: string;
   clientPhone?: string;
   clientCompany?: string;
-  paymentStatus: 'pending' | 'paid' | 'half_paid';
+  paymentStatus: 'pending' | 'paid' | 'half_paid' | 'in_agreement';
   paymentMethod?: string;
   totalAmount: number;
   notes?: string;
@@ -67,7 +67,9 @@ const getOrderHTML = (order: OrderPDFData) => {
   let paymentBadgeColor = '#dc2626';
   let paymentStatusText = 'PENDENTE DE PAGAMENTO';
 
-  if (order.paymentStatus === 'paid') {
+  if (order.paymentStatus === 'in_agreement') {
+    paymentStatusText = 'EM ACORDO';
+  } else if (order.paymentStatus === 'paid') {
     paymentBadgeBg = '#ecfdf5';
     paymentBadgeColor = '#059669';
     paymentStatusText = '✓ PAGO TOTAL (100%)';
