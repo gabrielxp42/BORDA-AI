@@ -1,4 +1,6 @@
 import { supabase } from '@/integrations/supabase/client';
+import { sendEvolutionMedia, sendEvolutionText } from '@/services/whatsappService';
+import { renderQrCodePngDataUrl } from '@/utils/qrCodePng';
 
 export interface PixGatewayPublicConfig {
   configured: boolean;
@@ -146,4 +148,71 @@ export async function reconcilePixCharges(hoursBack = 24): Promise<{
     method: 'POST',
     body: JSON.stringify({ hoursBack }),
   });
+}
+
+let cachedActiveStatus: { value: boolean; expiresAt: number } | null = null;
+
+export async function isPixGatewayActive(): Promise<boolean> {
+  const now = Date.now();
+  if (cachedActiveStatus && cachedActiveStatus.expiresAt > now) {
+    return cachedActiveStatus.value;
+  }
+  try {
+    const cfg = await getPixConfig();
+    const active = Boolean(cfg.configured && cfg.gateway?.is_active !== false);
+    cachedActiveStatus = { value: active, expiresAt: now + 60_000 };
+    return active;
+  } catch {
+    return false;
+  }
+}
+
+export async function sendAutoPixViaEvolution(input: {
+  orderId?: string;
+  orderIds?: string[];
+  clientId?: string;
+  customerName?: string;
+  phone: string;
+  amount: number;
+  description: string;
+}): Promise<PixChargeRecord> {
+  const amount = Number(input.amount);
+  if (!Number.isFinite(amount) || amount <= 0) {
+    throw new Error('Valor precisa ser maior que zero para gerar Pix Automático.');
+  }
+
+  const { charge } = await createPixCharge({
+    orderId: input.orderId,
+    orderIds: input.orderIds,
+    clientId: input.clientId,
+    amount,
+    description: input.description,
+    expirationSeconds: 3600,
+  });
+
+  const brcode = charge.pix_copia_e_cola;
+  if (!brcode) {
+    throw new Error('Sicredi não retornou o código Pix Copia e Cola.');
+  }
+
+  const pngDataUrl = await renderQrCodePngDataUrl(brcode, 320);
+  const caption =
+    `Olá${input.customerName ? `, *${input.customerName}*` : ''}! 👋\n\n` +
+    `Segue o *Pix Automático (Sicredi)* referente a:\n` +
+    `📌 ${input.description}\n` +
+    `💵 *Valor:* *R$ ${amount.toFixed(2)}*\n\n` +
+    `Você pode escanear o QR Code acima ou usar o *Pix Copia e Cola* que vou enviar na mensagem seguinte. Assim que pagar, a baixa é automática! ✅`;
+
+  await sendEvolutionMedia({
+    phone: input.phone,
+    message: caption,
+    mediaUrl: pngDataUrl,
+    mediaType: 'image',
+    mediaName: `pix-${charge.txid}.png`,
+  });
+
+  await new Promise((r) => setTimeout(r, 600));
+  await sendEvolutionText(input.phone, brcode);
+
+  return charge;
 }

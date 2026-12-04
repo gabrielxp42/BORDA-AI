@@ -24,6 +24,7 @@ import { useNavigate } from 'react-router-dom';
 import { serializePaymentMetadata, updatePaymentMetadata, parsePaymentMetadata } from '@/utils/paymentHelper';
 import { parseItemDescription } from '@/utils/itemDescription';
 import { sendEvolutionText, getWhatsAppWebLink, formatWhatsAppNumber, handleWhatsAppDispatchError } from '@/services/whatsappService';
+import { isPixGatewayActive, sendAutoPixViaEvolution } from '@/services/pixGatewayService';
 import { getStoredTemplates, formatEmbroideryTemplate } from '@/services/whatsappTemplatesService';
 import { useBackgroundTasks } from '@/hooks/useBackgroundTasks';
 import { printOrderReceipt } from '@/services/pdfGenerator';
@@ -89,6 +90,12 @@ export const SmartCalculatorWorkflow: React.FC<SmartCalculatorWorkflowProps> = (
   const [whatsappRequestRef, setWhatsappRequestRef] = useState<boolean>(false);
   const [whatsappSendSummary, setWhatsappSendSummary] = useState<boolean>(false);
   const [whatsappSendPix, setWhatsappSendPix] = useState<boolean>(false);
+  const [whatsappSendAutoPix, setWhatsappSendAutoPix] = useState<boolean>(false);
+  const [pixGatewayReady, setPixGatewayReady] = useState<boolean>(false);
+
+  useEffect(() => {
+    isPixGatewayActive().then(setPixGatewayReady).catch(() => setPixGatewayReady(false));
+  }, []);
 
   // Addon States
   const [isBigHoop, setIsBigHoop] = useState<boolean>(false);
@@ -974,7 +981,13 @@ export const SmartCalculatorWorkflow: React.FC<SmartCalculatorWorkflowProps> = (
       }
 
       // 5. DISPARO DA AUTOMAÇÃO WHATSAPP EM SEGUNDO PLANO (TASK DOCK)
-      if ((whatsappNotifyReceipt || whatsappRequestRef || whatsappSendSummary || whatsappSendPix) && selectedClientId) {
+      if ((whatsappNotifyReceipt || whatsappRequestRef || whatsappSendSummary || whatsappSendPix || whatsappSendAutoPix) && selectedClientId) {
+        const shouldSendTextAutomation = whatsappNotifyReceipt || whatsappRequestRef || whatsappSendSummary || (whatsappSendPix && !whatsappSendAutoPix);
+        const shouldSendAutoPix = pixGatewayReady && whatsappSendAutoPix && Number(calculation?.totalPrice || 0) > 0;
+        const autoPixAmount = Number(order?.total_amount ?? calculation?.totalPrice ?? 0);
+        const autoPixOrderId = order?.id;
+        const autoPixDesc = `Pedido ${order?.id ? `#${order.id.slice(0, 4)}` : ''} - ${matrixName || observations || 'Bordado'}`.trim();
+
         (async () => {
           try {
             const { data: clientData } = await supabase
@@ -1029,7 +1042,7 @@ export const SmartCalculatorWorkflow: React.FC<SmartCalculatorWorkflowProps> = (
                   : `📋 *Ficha de Registro:* Entrada ${orderCode} registrada no sistema da oficina.`);
               }
 
-              if (whatsappSendPix) {
+              if (whatsappSendPix && !whatsappSendAutoPix) {
                 const tpl = findTemplate('tpl_cobranca_pix');
                 msgLines.push(tpl ? formatEmbroideryTemplate(tpl.templateText, gabiContext)
                   : `💳 *Dados para Pagamento via PIX:*\nChave PIX: *${settings.pixKey || 'Consulte a chave no ateliê'}*`);
@@ -1047,6 +1060,7 @@ export const SmartCalculatorWorkflow: React.FC<SmartCalculatorWorkflowProps> = (
                 steps: [
                   { id: 'prep', label: 'Montando Ficha de Entrada', status: 'completed' },
                   { id: 'send', label: 'Conectando Evolution API', status: 'loading' },
+                  ...(shouldSendAutoPix ? [{ id: 'pix', label: 'Gerando Pix Sicredi', status: 'pending' as const }] : []),
                   { id: 'done', label: 'Entrega no WhatsApp', status: 'pending' },
                 ]
               });
@@ -1055,10 +1069,25 @@ export const SmartCalculatorWorkflow: React.FC<SmartCalculatorWorkflowProps> = (
 
               try {
                 updateStep(taskId, 'send', 'completed');
-                updateStep(taskId, 'done', 'loading');
-                updateTask(taskId, { progress: 70, status: 'sending' });
+                updateTask(taskId, { progress: 60, status: 'sending' });
 
-                await sendEvolutionText(clientData.phone, autoMsg);
+                if (shouldSendTextAutomation) {
+                  await sendEvolutionText(clientData.phone, autoMsg);
+                }
+
+                if (shouldSendAutoPix && autoPixAmount > 0) {
+                  updateStep(taskId, 'pix', 'loading');
+                  updateTask(taskId, { progress: 80 });
+                  await sendAutoPixViaEvolution({
+                    orderId: autoPixOrderId,
+                    clientId: selectedClientId,
+                    customerName: clientName,
+                    phone: clientData.phone,
+                    amount: autoPixAmount,
+                    description: autoPixDesc,
+                  });
+                  updateStep(taskId, 'pix', 'completed');
+                }
 
                 updateStep(taskId, 'done', 'completed');
                 updateTask(taskId, {
@@ -2626,7 +2655,11 @@ export const SmartCalculatorWorkflow: React.FC<SmartCalculatorWorkflowProps> = (
 
                   {/* Chave 4: Enviar Chave PIX (Destaque Dourado/Âmbar) */}
                   <div 
-                    onClick={() => setWhatsappSendPix(!whatsappSendPix)}
+                    onClick={() => {
+                      const next = !whatsappSendPix;
+                      setWhatsappSendPix(next);
+                      if (next) setWhatsappSendAutoPix(false);
+                    }}
                     className={`flex items-center justify-between p-3 rounded-2xl border transition-all cursor-pointer select-none ${
                       whatsappSendPix 
                         ? 'bg-amber-500/10 border-amber-500/40 shadow-sm shadow-amber-500/10' 
@@ -2657,7 +2690,9 @@ export const SmartCalculatorWorkflow: React.FC<SmartCalculatorWorkflowProps> = (
                       aria-checked={whatsappSendPix}
                       onClick={(e) => {
                         e.stopPropagation();
-                        setWhatsappSendPix(!whatsappSendPix);
+                        const next = !whatsappSendPix;
+                        setWhatsappSendPix(next);
+                        if (next) setWhatsappSendAutoPix(false);
                       }}
                       className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
                         whatsappSendPix ? 'bg-amber-500 shadow-sm shadow-amber-500/40' : 'bg-zinc-700/80 dark:bg-white/10'
@@ -2670,6 +2705,61 @@ export const SmartCalculatorWorkflow: React.FC<SmartCalculatorWorkflowProps> = (
                       />
                     </button>
                   </div>
+
+                  {/* Chave 5: Cobrança Pix Automática Sicredi */}
+                  {pixGatewayReady && (
+                    <div
+                      onClick={() => {
+                        const next = !whatsappSendAutoPix;
+                        setWhatsappSendAutoPix(next);
+                        if (next) setWhatsappSendPix(false);
+                      }}
+                      className={`flex items-center justify-between p-3 rounded-2xl border transition-all cursor-pointer select-none ${
+                        whatsappSendAutoPix
+                          ? 'bg-teal-500/15 border-teal-500/40 shadow-sm shadow-teal-500/10'
+                          : 'bg-slate-100 dark:bg-white/5 border-slate-200 dark:border-white/10 hover:border-teal-500/30'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3 pr-2 min-w-0">
+                        <div className={`h-8 w-8 rounded-xl flex items-center justify-center shrink-0 border ${
+                          whatsappSendAutoPix
+                            ? 'bg-teal-500/20 border-teal-500/30 text-teal-400'
+                            : 'bg-white/5 border-white/10 text-zinc-400'
+                        }`}>
+                          <QrCode className="h-4 w-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <span className="font-bold text-slate-800 dark:text-zinc-100 block text-xs leading-tight flex items-center gap-1.5">
+                            ⚡ Cobrança Pix Automática <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-teal-500/20 text-teal-400 border border-teal-500/30">Sicredi</span>
+                          </span>
+                          <span className="text-[10px] text-slate-500 dark:text-zinc-400 block mt-0.5 truncate">
+                            Gera QR Code + Copia e Cola com baixa automática
+                          </span>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={whatsappSendAutoPix}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const next = !whatsappSendAutoPix;
+                          setWhatsappSendAutoPix(next);
+                          if (next) setWhatsappSendPix(false);
+                        }}
+                        className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                          whatsappSendAutoPix ? 'bg-teal-500 shadow-sm shadow-teal-500/40' : 'bg-zinc-700/80 dark:bg-white/10'
+                        }`}
+                      >
+                        <span
+                          className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out ${
+                            whatsappSendAutoPix ? 'translate-x-5' : 'translate-x-0'
+                          }`}
+                        />
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>

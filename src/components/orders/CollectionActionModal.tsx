@@ -14,6 +14,7 @@ import { useBackgroundTasks } from '@/hooks/useBackgroundTasks';
 import { useCompanySettings } from '@/contexts/CompanySettingsContext';
 import { generateOrderPDFBase64, generateClientStatementPDFBase64 } from '@/services/pdfGenerator';
 import { PixChargeModal } from '@/components/billing/PixChargeModal';
+import { isPixGatewayActive, sendAutoPixViaEvolution } from '@/services/pixGatewayService';
 
 const ToggleSwitch: React.FC<{ checked: boolean; onChange: (checked: boolean) => void }> = ({ checked, onChange }) => (
   <button
@@ -149,6 +150,8 @@ export const CollectionActionModal: React.FC<CollectionActionModalProps> = ({
   const [messageDraft, setMessageDraft] = useState<string>('');
   const [isSending, setIsSending] = useState<boolean>(false);
   const [isPixModalOpen, setIsPixModalOpen] = useState<boolean>(false);
+  const [pixGatewayReady, setPixGatewayReady] = useState<boolean>(false);
+  const [includeAutoPix, setIncludeAutoPix] = useState<boolean>(false);
 
   // Determina se a cobrança é de 1 PEDIDO ÚNICO ou VÁRIOS PEDIDOS (Extrato)
   const targetOrders = clientDebts ? clientDebts.orders : (order ? [order] : []);
@@ -163,6 +166,23 @@ export const CollectionActionModal: React.FC<CollectionActionModalProps> = ({
   const totalFormatted = formatCurrency(calculatedTotalPending, canSeeFinancials);
 
   // Atualização dinâmica da mensagem
+  useEffect(() => {
+    if (isOpen) {
+      isPixGatewayActive()
+        .then((ready) => {
+          setPixGatewayReady(ready);
+          setIncludeAutoPix(ready);
+          if (ready) {
+            setIncludePix(false);
+          }
+        })
+        .catch(() => {
+          setPixGatewayReady(false);
+          setIncludeAutoPix(false);
+        });
+    }
+  }, [isOpen]);
+
   useEffect(() => {
     if (isOpen) {
       setIsSending(false);
@@ -306,6 +326,12 @@ export const CollectionActionModal: React.FC<CollectionActionModalProps> = ({
     const draftText = messageDraft;
     const isPdfAttached = attachPDF;
     const targetName = clientName;
+    const shouldSendAutoPix = pixGatewayReady && includeAutoPix && calculatedTotalPending > 0;
+    const autoPixOrderIds = targetOrders.map((o) => o.id).filter(Boolean);
+    const autoPixSingleOrderId = singleOrder?.id;
+    const autoPixAmount = calculatedTotalPending;
+    const autoPixDesc = `${titleSubtitle} - ${clientName}`;
+    const autoPixClientId = clientDebts?.clientId || order?.client_id;
 
     onClose();
     if (onMessageSent) onMessageSent();
@@ -314,6 +340,7 @@ export const CollectionActionModal: React.FC<CollectionActionModalProps> = ({
       { id: 'prep', label: 'Preparando Dados da Cobrança', status: 'completed' },
       ...(isPdfAttached ? [{ id: 'pdf', label: 'Gerando Extrato PDF (Sem Pontos)', status: 'loading' }] : []),
       { id: 'send', label: 'Conectando Evolution API', status: isPdfAttached ? 'pending' : 'loading' },
+      ...(shouldSendAutoPix ? [{ id: 'pix', label: 'Gerar e Enviar Pix Sicredi', status: 'pending' }] : []),
       { id: 'done', label: 'Entrega no WhatsApp', status: 'pending' }
     ];
 
@@ -397,6 +424,21 @@ export const CollectionActionModal: React.FC<CollectionActionModalProps> = ({
           await sendEvolutionMedia(targetPhone, pdfBase64, filename, draftText, 'document');
         } else {
           await sendEvolutionText(targetPhone, draftText);
+        }
+
+        if (shouldSendAutoPix) {
+          updateStep(taskId, 'pix', 'loading');
+          updateTask(taskId, { progress: 88 });
+          await sendAutoPixViaEvolution({
+            orderId: autoPixSingleOrderId,
+            orderIds: autoPixOrderIds,
+            clientId: autoPixClientId,
+            customerName: targetName,
+            phone: targetPhone,
+            amount: autoPixAmount,
+            description: autoPixDesc,
+          });
+          updateStep(taskId, 'pix', 'completed');
         }
 
         updateStep(taskId, 'done', 'completed');
@@ -516,7 +558,13 @@ export const CollectionActionModal: React.FC<CollectionActionModalProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
               <div className="flex items-center justify-between p-2.5 rounded-xl bg-white/5 border border-white/5">
                 <span className="text-[11px] font-bold text-zinc-300">Incluir Chave PIX</span>
-                <ToggleSwitch checked={includePix} onChange={setIncludePix} />
+                <ToggleSwitch
+                  checked={includePix}
+                  onChange={(checked) => {
+                    setIncludePix(checked);
+                    if (checked) setIncludeAutoPix(false);
+                  }}
+                />
               </div>
 
               <div className="flex items-center justify-between p-2.5 rounded-xl bg-white/5 border border-white/5">
@@ -531,6 +579,31 @@ export const CollectionActionModal: React.FC<CollectionActionModalProps> = ({
                 <ToggleSwitch checked={attachPDF} onChange={setAttachPDF} />
               </div>
             </div>
+
+            {pixGatewayReady && calculatedTotalPending > 0 && (
+              <div className="flex items-center justify-between p-3 rounded-xl bg-teal-500/15 border border-teal-500/40">
+                <div>
+                  <span className="text-[11px] font-black text-teal-200 flex items-center gap-1.5">
+                    <QrCode className="h-3.5 w-3.5 text-teal-400" />
+                    Cobrança Pix Automática (Sicredi)
+                  </span>
+                  <span className="text-[10px] text-zinc-400 block">
+                    Envia QR Code + Copia e Cola com baixa automática
+                  </span>
+                </div>
+                <ToggleSwitch
+                  checked={includeAutoPix}
+                  onChange={(checked) => {
+                    setIncludeAutoPix(checked);
+                    if (checked) {
+                      setIncludePix(false);
+                    } else {
+                      setIncludePix(true);
+                    }
+                  }}
+                />
+              </div>
+            )}
           </div>
 
           {/* Rascunho da Mensagem Editável */}

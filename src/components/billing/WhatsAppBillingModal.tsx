@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { X, Send, MessageCircle, ExternalLink, CheckCircle2, FileText, QrCode } from 'lucide-react';
 import { PixChargeModal } from '@/components/billing/PixChargeModal';
+import { isPixGatewayActive, sendAutoPixViaEvolution } from '@/services/pixGatewayService';
 import { format } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import { toast } from 'sonner';
@@ -39,6 +40,21 @@ export const WhatsAppBillingModal: React.FC<WhatsAppBillingModalProps> = ({ isOp
   const [sendSuccess, setSendSuccess] = useState(false);
   const [attachPDF, setAttachPDF] = useState(true);
   const [isPixModalOpen, setIsPixModalOpen] = useState(false);
+  const [pixGatewayReady, setPixGatewayReady] = useState(false);
+  const [includeAutoPix, setIncludeAutoPix] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    isPixGatewayActive()
+      .then((ready) => {
+        setPixGatewayReady(ready);
+        setIncludeAutoPix(ready);
+      })
+      .catch(() => {
+        setPixGatewayReady(false);
+        setIncludeAutoPix(false);
+      });
+  }, [isOpen]);
 
   useEffect(() => {
     if (isOpen && clientData) {
@@ -85,6 +101,7 @@ export const WhatsAppBillingModal: React.FC<WhatsAppBillingModalProps> = ({ isOp
     const targetPhone = phoneNumber.trim();
     const msgText = message;
     const isPdfAttached = attachPDF;
+    const shouldSendAutoPix = pixGatewayReady && includeAutoPix && Number(clientData.totalAmount) > 0;
     const cData = clientData;
 
     setIsSending(true);
@@ -99,6 +116,9 @@ export const WhatsAppBillingModal: React.FC<WhatsAppBillingModalProps> = ({ isOp
         baseSteps.push({ id: 'pdf', label: 'Gerando PDF da Ficha', status: 'loading' });
       }
       baseSteps.push({ id: 'send', label: 'Conectando Evolution API', status: isPdfAttached ? 'pending' : 'loading' });
+      if (shouldSendAutoPix) {
+        baseSteps.push({ id: 'pix', label: 'Gerar e Enviar Pix Sicredi', status: 'pending' });
+      }
       baseSteps.push({ id: 'done', label: 'Entrega no WhatsApp', status: 'pending' });
 
       const taskId = addTask({
@@ -174,6 +194,19 @@ export const WhatsAppBillingModal: React.FC<WhatsAppBillingModalProps> = ({ isOp
         }
 
         updateStep(taskId, 'send', 'completed');
+        if (shouldSendAutoPix) {
+          updateStep(taskId, 'pix', 'loading');
+          updateTask(taskId, { progress: 85 });
+          await sendAutoPixViaEvolution({
+            orderIds: (cData.orders || []).map((o: any) => o.id).filter(Boolean),
+            clientId: cData.id,
+            customerName: cData.name,
+            phone: targetPhone,
+            amount: Number(cData.totalAmount),
+            description: `Fechamento ${cData.orderCount} pedido(s) - ${cData.name}`,
+          });
+          updateStep(taskId, 'pix', 'completed');
+        }
         updateStep(taskId, 'done', 'completed');
         updateTask(taskId, {
           progress: 100,
@@ -278,6 +311,37 @@ export const WhatsAppBillingModal: React.FC<WhatsAppBillingModalProps> = ({ isOp
               }`} />
             </div>
           </div>
+
+          {pixGatewayReady && Number(clientData.totalAmount) > 0 && (
+            <div
+              onClick={() => setIncludeAutoPix(!includeAutoPix)}
+              className={`flex items-center justify-between p-3.5 rounded-2xl border cursor-pointer select-none transition-all ${
+                includeAutoPix
+                  ? 'bg-teal-500/15 border-teal-500/40 text-white shadow-md'
+                  : 'bg-white/5 border-white/10 text-zinc-400 hover:bg-white/10'
+              }`}
+            >
+              <div className="flex items-center gap-3">
+                <div className={`h-8 w-8 rounded-xl flex items-center justify-center shrink-0 ${
+                  includeAutoPix ? 'bg-teal-500 text-black font-black' : 'bg-zinc-800 text-zinc-400'
+                }`}>
+                  <QrCode className="h-4 w-4" />
+                </div>
+                <div>
+                  <span className="text-xs font-bold text-white block">Enviar Cobrança Pix Automática (Sicredi)</span>
+                  <span className="text-[10px] text-zinc-400">Envia QR Code + Copia e Cola com baixa automática</span>
+                </div>
+              </div>
+
+              <div className={`w-11 h-6 rounded-full p-0.5 transition-colors duration-300 shrink-0 flex items-center ${
+                includeAutoPix ? 'bg-teal-500' : 'bg-zinc-800 border border-white/10'
+              }`}>
+                <div className={`w-5 h-5 rounded-full bg-white shadow-md transform transition-transform duration-300 ${
+                  includeAutoPix ? 'translate-x-5' : 'translate-x-0'
+                }`} />
+              </div>
+            </div>
+          )}
 
           <div className="space-y-2">
             <label className="text-[11px] font-black uppercase tracking-wider text-zinc-400 block">Mensagem de Cobrança</label>
