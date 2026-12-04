@@ -1,5 +1,5 @@
 import { supabase } from '@/integrations/supabase/client';
-import { sendEvolutionMedia, sendEvolutionText } from '@/services/whatsappService';
+import { sendEvolutionText } from '@/services/whatsappService';
 import { outstandingOrderAmount } from '@/utils/paymentHelper';
 import { renderQrCodePngDataUrl } from '@/utils/qrCodePng';
 
@@ -39,6 +39,7 @@ export interface PixChargeRecord {
   provider: string;
   order_id: string | null;
   order_ids: string[];
+  transaction_ids?: string[];
   client_id: string | null;
   txid: string;
   e2eid: string | null;
@@ -122,6 +123,8 @@ export async function registerPixWebhook(webhookUrl?: string): Promise<{ ok: boo
 export async function createPixCharge(input: {
   orderId?: string;
   orderIds?: string[];
+  transactionId?: string;
+  transactionIds?: string[];
   clientId?: string;
   amount: number;
   description: string;
@@ -171,11 +174,14 @@ export async function isPixGatewayActive(): Promise<boolean> {
 export async function sendAutoPixViaEvolution(input: {
   orderId?: string;
   orderIds?: string[];
+  transactionId?: string;
+  transactionIds?: string[];
   clientId?: string;
   customerName?: string;
   phone: string;
   amount: number;
   description: string;
+  skipIntro?: boolean;
 }): Promise<PixChargeRecord> {
   const amount = Number(input.amount);
   if (!Number.isFinite(amount) || amount <= 0) {
@@ -185,6 +191,8 @@ export async function sendAutoPixViaEvolution(input: {
   const { charge } = await createPixCharge({
     orderId: input.orderId,
     orderIds: input.orderIds,
+    transactionId: input.transactionId,
+    transactionIds: input.transactionIds,
     clientId: input.clientId,
     amount,
     description: input.description,
@@ -196,23 +204,19 @@ export async function sendAutoPixViaEvolution(input: {
     throw new Error('Sicredi não retornou o código Pix Copia e Cola.');
   }
 
-  const pngDataUrl = await renderQrCodePngDataUrl(brcode, 320);
-  const caption =
-    `Olá${input.customerName ? `, *${input.customerName}*` : ''}! 👋\n\n` +
-    `Segue o *Pix Automático (Sicredi)* referente a:\n` +
-    `📌 ${input.description}\n` +
-    `💵 *Valor:* *R$ ${amount.toFixed(2)}*\n\n` +
-    `Você pode escanear o QR Code acima ou usar o *Pix Copia e Cola* que vou enviar na mensagem seguinte. Assim que pagar, a baixa é automática! ✅`;
+  // No WhatsApp o cliente já está no celular: não enviamos imagem de QR Code (ninguém consegue
+  // escanear a própria tela). Enviamos apenas texto limpo + mensagem isolada só com o Copia e Cola.
+  if (!input.skipIntro) {
+    const summaryText =
+      `💳 *Pix Automático (Sicredi)*\n` +
+      `📌 ${input.description}\n` +
+      `💵 *Valor:* *R$ ${amount.toFixed(2)}*\n\n` +
+      `👇 Copie o código da mensagem abaixo e cole no app do seu banco. A baixa é automática! ✅`;
 
-  await sendEvolutionMedia({
-    phone: input.phone,
-    message: caption,
-    mediaUrl: pngDataUrl,
-    mediaType: 'image',
-    mediaName: `pix-${charge.txid}.png`,
-  });
+    await sendEvolutionText(input.phone, summaryText);
+    await new Promise((r) => setTimeout(r, 500));
+  }
 
-  await new Promise((r) => setTimeout(r, 600));
   await sendEvolutionText(input.phone, brcode);
 
   return charge;

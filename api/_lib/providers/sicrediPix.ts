@@ -100,7 +100,7 @@ function getBaseHost(env: GatewayEnvironment): string {
 function mTLSRequest(options: {
   host: string;
   path: string;
-  method: 'GET' | 'POST' | 'PUT';
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH';
   headers?: Record<string, string>;
   body?: string;
   certPem: string;
@@ -417,4 +417,37 @@ export async function registerSicrediWebhook(
   }
 
   return (typeof resp.data === 'object' && resp.data !== null ? resp.data : { ok: true }) as Record<string, unknown>;
+}
+
+/**
+ * Cancela uma cobrança imediata ativa na API Pix do Sicredi (PATCH /api/v2/cob/{txid})
+ * marcando-a como REMOVIDA_PELO_USUARIO_RECEBEDOR para evitar múltiplas cobranças abertas
+ * quando o pedido já foi quitado por outro txid ou manualmente.
+ */
+export async function cancelSicrediCharge(
+  gateway: Pick<PaymentGatewayRow, 'id' | 'environment' | 'secrets_encrypted'> | null,
+  txid: string
+): Promise<boolean> {
+  try {
+    const { accessToken, host, certPem, keyPem, caPem } = await getAccessToken(gateway);
+    const body = JSON.stringify({ status: 'REMOVIDA_PELO_USUARIO_RECEBEDOR' });
+    const resp = await mTLSRequest({
+      host,
+      path: `/api/v2/cob/${encodeURIComponent(txid)}`,
+      method: 'PATCH',
+      certPem,
+      keyPem,
+      caPem,
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+        'Content-Length': String(Buffer.byteLength(body)),
+      },
+      body,
+    });
+    return resp.status >= 200 && resp.status < 300;
+  } catch (err) {
+    console.warn(`[sicrediPix] Falha ao cancelar cobranca antiga (${txid}):`, err);
+    return false;
+  }
 }

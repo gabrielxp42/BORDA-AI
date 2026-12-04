@@ -17,18 +17,21 @@ import {
   getPixChargeStatus,
   type PixChargeRecord,
 } from '@/services/pixGatewayService';
-import { sendEvolutionMedia, sendEvolutionText } from '@/services/whatsappService';
+import { sendEvolutionText } from '@/services/whatsappService';
 
 interface PixChargeModalProps {
   isOpen: boolean;
   onClose: () => void;
   orderId?: string;
   orderIds?: string[];
+  transactionId?: string;
+  transactionIds?: string[];
   clientId?: string;
   customerName?: string;
   customerPhone?: string;
   amount: number;
   description: string;
+  allowSignalChoice?: boolean;
   onPaid?: (charge: PixChargeRecord) => void;
 }
 
@@ -37,11 +40,14 @@ export const PixChargeModal: React.FC<PixChargeModalProps> = ({
   onClose,
   orderId,
   orderIds,
+  transactionId,
+  transactionIds,
   clientId,
   customerName,
   customerPhone,
   amount,
   description,
+  allowSignalChoice = false,
   onPaid,
 }) => {
   const [charge, setCharge] = useState<PixChargeRecord | null>(null);
@@ -50,11 +56,18 @@ export const PixChargeModal: React.FC<PixChargeModalProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [phone, setPhone] = useState(customerPhone || '');
   const [sendingWhatsApp, setSendingWhatsApp] = useState(false);
+  const [chargeMode, setChargeMode] = useState<'full' | 'half'>('full');
   const qrWrapperRef = useRef<HTMLDivElement | null>(null);
   const paidHandledRef = useRef(false);
 
+  const effectiveAmount =
+    allowSignalChoice && chargeMode === 'half' && amount > 1
+      ? Math.round((amount / 2) * 100) / 100
+      : amount;
+
   useEffect(() => {
     setPhone(customerPhone || '');
+    if (isOpen) setChargeMode('full');
   }, [customerPhone, isOpen]);
 
   useEffect(() => {
@@ -73,9 +86,12 @@ export const PixChargeModal: React.FC<PixChargeModalProps> = ({
         const res = await createPixCharge({
           orderId,
           orderIds,
+          transactionId,
+          transactionIds,
           clientId,
-          amount,
-          description,
+          amount: effectiveAmount,
+          description:
+            allowSignalChoice && chargeMode === 'half' ? `Sinal 50% - ${description}` : description,
           expirationSeconds: 604800,
         });
         if (!cancelled) {
@@ -94,7 +110,18 @@ export const PixChargeModal: React.FC<PixChargeModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, orderId, JSON.stringify(orderIds || []), clientId, amount, description]);
+  }, [
+    isOpen,
+    orderId,
+    JSON.stringify(orderIds || []),
+    transactionId,
+    JSON.stringify(transactionIds || []),
+    clientId,
+    effectiveAmount,
+    description,
+    allowSignalChoice,
+    chargeMode,
+  ]);
 
   const checkStatusNow = async (silent = false) => {
     if (!charge?.txid) return;
@@ -104,7 +131,11 @@ export const PixChargeModal: React.FC<PixChargeModalProps> = ({
       setCharge(res.charge);
       if (res.charge.status === 'CONCLUIDA' && !paidHandledRef.current) {
         paidHandledRef.current = true;
+        const win = window as any;
+        if (!win.__bordaNotifiedPixTxids) win.__bordaNotifiedPixTxids = new Set<string>();
+        win.__bordaNotifiedPixTxids.add(res.charge.txid);
         toast.success('Pagamento Pix confirmado e pedido baixado automaticamente!');
+        window.dispatchEvent(new CustomEvent('borda_orders_changed'));
         onPaid?.(res.charge);
       }
     } catch (err: any) {
@@ -142,31 +173,19 @@ export const PixChargeModal: React.FC<PixChargeModalProps> = ({
 
     setSendingWhatsApp(true);
     try {
-      const canvas = qrWrapperRef.current?.querySelector('canvas');
-      const pngDataUrl = canvas ? canvas.toDataURL('image/png') : null;
       const caption =
         `Olá${customerName ? `, *${customerName}*` : ''}! 👋\n\n` +
-        `Segue o *Pix Automático* referente a:\n` +
+        `Segue o *Pix Automático (Sicredi)* referente a:\n` +
         `📌 ${description}\n` +
-        `💵 *Valor:* *R$ ${Number(amount).toFixed(2)}*\n\n` +
-        `Você pode escanear o QR Code acima ou usar o *Pix Copia e Cola* que vou enviar na mensagem seguinte. Assim que pagar, a baixa é automática! ✅`;
+        `💵 *Valor:* *R$ ${Number(effectiveAmount).toFixed(2)}*\n\n` +
+        `👇 Copie o *Pix Copia e Cola* da mensagem abaixo e cole no app do seu banco. A baixa é automática! ✅`;
 
-      if (pngDataUrl) {
-        await sendEvolutionMedia({
-          phone: phone.trim(),
-          message: caption,
-          mediaUrl: pngDataUrl,
-          mediaType: 'image',
-          mediaName: `pix-${charge?.txid || 'qrcode'}.png`,
-        });
-      } else {
-        await sendEvolutionText(phone.trim(), caption);
-      }
-
+      await sendEvolutionText(phone.trim(), caption);
+      await new Promise((r) => setTimeout(r, 500));
       await sendEvolutionText(phone.trim(), brcode);
-      toast.success('QR Code e Copia e Cola enviados no WhatsApp do cliente!');
+      toast.success('Pix Copia e Cola enviado no WhatsApp do cliente!');
     } catch (err: any) {
-      toast.error(err?.message || 'Erro ao enviar QR Code Pix via WhatsApp.');
+      toast.error(err?.message || 'Erro ao enviar Pix via WhatsApp.');
     } finally {
       setSendingWhatsApp(false);
     }
@@ -226,9 +245,36 @@ export const PixChargeModal: React.FC<PixChargeModalProps> = ({
             </div>
           ) : (
             <>
+              {allowSignalChoice && amount > 1 && (
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setChargeMode('full')}
+                    className={`px-3 py-2 rounded-xl text-[11px] font-black border transition-all cursor-pointer ${
+                      chargeMode === 'full'
+                        ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+                        : 'bg-white/5 border-white/10 text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    Total 100% (R$ {Number(amount).toFixed(2)})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setChargeMode('half')}
+                    className={`px-3 py-2 rounded-xl text-[11px] font-black border transition-all cursor-pointer ${
+                      chargeMode === 'half'
+                        ? 'bg-amber-500/20 border-amber-500/50 text-amber-300'
+                        : 'bg-white/5 border-white/10 text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    Sinal 50% (R$ {(Math.round((amount / 2) * 100) / 100).toFixed(2)})
+                  </button>
+                </div>
+              )}
+
               <div className="flex items-center justify-between px-4 py-3 rounded-2xl bg-white/5 border border-white/10">
                 <span className="text-xs font-bold text-zinc-400">Valor a Receber</span>
-                <span className="text-xl font-black text-emerald-400">R$ {Number(amount).toFixed(2)}</span>
+                <span className="text-xl font-black text-emerald-400">R$ {Number(effectiveAmount).toFixed(2)}</span>
               </div>
 
               {brcode && (
@@ -273,7 +319,7 @@ export const PixChargeModal: React.FC<PixChargeModalProps> = ({
 
               <div className="space-y-2 border-t border-white/10 pt-4">
                 <label className="text-[10px] font-black uppercase tracking-wider text-zinc-400 block">
-                  Enviar QR Code + Copia e Cola no WhatsApp
+                  Enviar Pix Copia e Cola no WhatsApp
                 </label>
                 <div className="flex gap-2">
                   <input

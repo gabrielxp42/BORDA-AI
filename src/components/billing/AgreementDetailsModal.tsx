@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   X, CalendarClock, CheckCircle2, Clock, AlertTriangle,
-  Pencil, Check, Package, User, Wallet, TrendingUp
+  Pencil, Check, Package, User, Wallet, TrendingUp, QrCode
 } from 'lucide-react';
 import { format } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
@@ -13,6 +13,8 @@ import {
 import { parseLocalDate, toLocalDateInput, diffInDays } from '@/utils/dateHelper';
 import { formatPaymentMethodName } from '@/utils/paymentHelper';
 import { PaymentStatusModal } from '@/components/orders/PaymentStatusModal';
+import { PixChargeModal } from '@/components/billing/PixChargeModal';
+import { isPixGatewayActive } from '@/services/pixGatewayService';
 
 interface AgreementDetailsModalProps {
   isOpen: boolean;
@@ -48,6 +50,13 @@ export const AgreementDetailsModal: React.FC<AgreementDetailsModalProps> = ({
   const [novaData, setNovaData] = useState('');
   const [salvando, setSalvando] = useState(false);
   const [selectedParcelForPaymentModal, setSelectedParcelForPaymentModal] = useState<any | null>(null);
+  const [hasPixGateway, setHasPixGateway] = useState(false);
+  const [pixParcel, setPixParcel] = useState<InstallmentRow | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    isPixGatewayActive().then(setHasPixGateway).catch(() => setHasPixGateway(false));
+  }, [isOpen]);
 
   if (!isOpen || !agreement) return null;
 
@@ -268,6 +277,19 @@ export const AgreementDetailsModal: React.FC<AgreementDetailsModalProps> = ({
                   {brl(p.amount, canSeeFinancials)}
                 </span>
 
+                {p.status !== 'paid' && hasPixGateway && canSeeFinancials && (
+                  <button
+                    type="button"
+                    disabled={salvando}
+                    onClick={() => setPixParcel(p)}
+                    title="Gerar QR Code Pix da Parcela"
+                    className="shrink-0 px-2.5 py-1.5 rounded-xl bg-teal-600/20 hover:bg-teal-600/30 border border-teal-500/40 text-teal-300 text-[10px] font-black uppercase tracking-wide transition-all flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  >
+                    <QrCode className="h-3.5 w-3.5" />
+                    QR Pix
+                  </button>
+                )}
+
                 {p.status !== 'paid' && (
                   <button
                     type="button"
@@ -299,6 +321,24 @@ export const AgreementDetailsModal: React.FC<AgreementDetailsModalProps> = ({
           defaultStatus="paid"
           onStatusUpdated={() => {
             setSelectedParcelForPaymentModal(null);
+            window.dispatchEvent(new CustomEvent('borda_orders_changed'));
+            onChanged?.();
+          }}
+        />
+      )}
+
+      {pixParcel && (
+        <PixChargeModal
+          isOpen={Boolean(pixParcel)}
+          onClose={() => setPixParcel(null)}
+          transactionId={pixParcel.id}
+          clientId={a.clientId}
+          customerName={a.clientName}
+          customerPhone={a.clientPhone}
+          amount={pixParcel.amount}
+          description={`Parcela ${pixParcel.meta.installmentIndex || 1}/${pixParcel.meta.totalInstallments || 1} — ${a.clientName}`}
+          onPaid={() => {
+            setPixParcel(null);
             window.dispatchEvent(new CustomEvent('borda_orders_changed'));
             onChanged?.();
           }}

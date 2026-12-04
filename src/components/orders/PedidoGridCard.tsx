@@ -849,7 +849,11 @@ const PedidoGridCardComponent: React.FC<PedidoGridCardProps> = ({
         customerName={clientName}
         customerPhone={clientPhone}
         amount={pixPendingAmount}
+        allowSignalChoice={order.payment_status === 'pending'}
         description={`Pedido ${orderCode} - ${clientName}`}
+        onPaid={() => {
+          window.dispatchEvent(new CustomEvent('borda_orders_changed'));
+        }}
       />
     </>
   );

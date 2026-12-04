@@ -15,6 +15,7 @@ import { useCompanySettings } from '@/contexts/CompanySettingsContext';
 import { generateOrderPDFBase64, generateClientStatementPDFBase64 } from '@/services/pdfGenerator';
 import { PixChargeModal } from '@/components/billing/PixChargeModal';
 import { isPixGatewayActive, sendAutoPixViaEvolution } from '@/services/pixGatewayService';
+import { outstandingOrderAmount, isOrderInAgreement } from '@/utils/paymentHelper';
 
 const ToggleSwitch: React.FC<{ checked: boolean; onChange: (checked: boolean) => void }> = ({ checked, onChange }) => (
   <button
@@ -122,10 +123,11 @@ export const getOrderValue = (o: Order): number => {
   return total;
 };
 
-// Helper para calcular a pendência de um pedido (50% se sinal foi pago)
+// Helper para calcular a pendência real de um pedido/lançamento (respeitando sinal parcial e descontos)
 export const getOrderPendingValue = (o: Order): number => {
   const total = getOrderValue(o);
-  return o.payment_status === 'half_paid' ? total * 0.5 : total;
+  if ((o as any).isManualTx) return total;
+  return outstandingOrderAmount({ ...o, total_amount: total });
 };
 
 export const CollectionActionModal: React.FC<CollectionActionModalProps> = ({
@@ -323,12 +325,22 @@ export const CollectionActionModal: React.FC<CollectionActionModalProps> = ({
     setIsSending(true);
 
     const targetPhone = editablePhone.trim();
-    const draftText = messageDraft;
     const isPdfAttached = attachPDF;
     const targetName = clientName;
     const shouldSendAutoPix = pixGatewayReady && includeAutoPix && calculatedTotalPending > 0;
-    const autoPixOrderIds = targetOrders.map((o) => o.id).filter(Boolean);
-    const autoPixSingleOrderId = singleOrder?.id;
+    const draftText = shouldSendAutoPix
+      ? `${messageDraft.trim()}\n\n⚡ *Pix Automático (baixa imediata):* copie o código *Pix Copia e Cola* da mensagem abaixo e cole no app do seu banco.`
+      : messageDraft;
+    const realOrderIds = targetOrders
+      .filter((o: any) => !o.isManualTx && !isOrderInAgreement(o))
+      .map((o) => o.id)
+      .filter(Boolean);
+    const manualTxIds = targetOrders
+      .filter((o: any) => Boolean(o.isManualTx))
+      .map((o) => o.id)
+      .filter(Boolean);
+    const autoPixSingleOrderId = realOrderIds.length === 1 && manualTxIds.length === 0 ? realOrderIds[0] : undefined;
+    const autoPixSingleTxId = manualTxIds.length === 1 && realOrderIds.length === 0 ? manualTxIds[0] : undefined;
     const autoPixAmount = calculatedTotalPending;
     const autoPixDesc = `${titleSubtitle} - ${clientName}`;
     const autoPixClientId = clientDebts?.clientId || order?.client_id;
@@ -431,12 +443,15 @@ export const CollectionActionModal: React.FC<CollectionActionModalProps> = ({
           updateTask(taskId, { progress: 88 });
           await sendAutoPixViaEvolution({
             orderId: autoPixSingleOrderId,
-            orderIds: autoPixOrderIds,
+            orderIds: realOrderIds,
+            transactionId: autoPixSingleTxId,
+            transactionIds: manualTxIds,
             clientId: autoPixClientId,
             customerName: targetName,
             phone: targetPhone,
             amount: autoPixAmount,
             description: autoPixDesc,
+            skipIntro: true,
           });
           updateStep(taskId, 'pix', 'completed');
         }
@@ -588,7 +603,7 @@ export const CollectionActionModal: React.FC<CollectionActionModalProps> = ({
                     Cobrança Pix Automática (Sicredi)
                   </span>
                   <span className="text-[10px] text-zinc-400 block">
-                    Envia QR Code + Copia e Cola com baixa automática
+                    Envia Pix Copia e Cola com baixa automática
                   </span>
                 </div>
                 <ToggleSwitch
@@ -667,22 +682,40 @@ export const CollectionActionModal: React.FC<CollectionActionModalProps> = ({
           </button>
         </div>
 
-        <PixChargeModal
-          isOpen={isPixModalOpen}
-          onClose={() => setIsPixModalOpen(false)}
-          orderId={singleOrder?.id}
-          orderIds={targetOrders.map((o) => o.id).filter(Boolean)}
-          clientId={clientDebts?.clientId || order?.client_id}
-          customerName={clientName}
-          customerPhone={editablePhone}
-          amount={calculatedTotalPending}
-          description={titleSubtitle + ' - ' + clientName}
-          onPaid={() => {
-            setIsPixModalOpen(false);
-            if (onMessageSent) onMessageSent();
-            onClose();
-          }}
-        />
+        {(() => {
+          const modalOrderIds = targetOrders
+            .filter((o: any) => !o.isManualTx && !isOrderInAgreement(o))
+            .map((o) => o.id)
+            .filter(Boolean);
+          const modalTxIds = targetOrders
+            .filter((o: any) => Boolean(o.isManualTx))
+            .map((o) => o.id)
+            .filter(Boolean);
+          const modalSingleOrderId = modalOrderIds.length === 1 && modalTxIds.length === 0 ? modalOrderIds[0] : undefined;
+          const modalSingleTxId = modalTxIds.length === 1 && modalOrderIds.length === 0 ? modalTxIds[0] : undefined;
+          return (
+            <PixChargeModal
+              isOpen={isPixModalOpen}
+              onClose={() => setIsPixModalOpen(false)}
+              orderId={modalSingleOrderId}
+              orderIds={modalOrderIds}
+              transactionId={modalSingleTxId}
+              transactionIds={modalTxIds}
+              clientId={clientDebts?.clientId || order?.client_id}
+              customerName={clientName}
+              customerPhone={editablePhone}
+              amount={calculatedTotalPending}
+              allowSignalChoice={modalOrderIds.length === 1 && modalTxIds.length === 0 && singleOrder?.payment_status === 'pending'}
+              description={titleSubtitle + ' - ' + clientName}
+              onPaid={() => {
+                setIsPixModalOpen(false);
+                window.dispatchEvent(new CustomEvent('borda_orders_changed'));
+                if (onMessageSent) onMessageSent();
+                onClose();
+              }}
+            />
+          );
+        })()}
       </div>
     </div>
   );

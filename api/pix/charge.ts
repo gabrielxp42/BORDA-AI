@@ -43,16 +43,19 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     if (req.method === 'GET') {
       const txid = typeof req.query.txid === 'string' ? req.query.txid.trim() : '';
       const orderId = typeof req.query.orderId === 'string' ? req.query.orderId.trim() : '';
+      const transactionId = typeof req.query.transactionId === 'string' ? req.query.transactionId.trim() : '';
 
-      if (!txid && !orderId) {
-        throw new HttpError(400, 'Informe txid ou orderId.');
+      if (!txid && !orderId && !transactionId) {
+        throw new HttpError(400, 'Informe txid, orderId ou transactionId.');
       }
 
       let query = admin.from('pix_charges').select('*').eq('user_id', user.id);
       if (txid) {
         query = query.eq('txid', txid);
-      } else {
+      } else if (orderId) {
         query = query.or(`order_id.eq.${orderId},order_ids.cs.{${orderId}}`).order('created_at', { ascending: false }).limit(1);
+      } else {
+        query = query.contains('transaction_ids', [transactionId]).order('created_at', { ascending: false }).limit(1);
       }
 
       const { data: charge, error } = await query.maybeSingle();
@@ -92,6 +95,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const body = readJsonBody<{
       orderId?: string;
       orderIds?: string[];
+      transactionId?: string;
+      transactionIds?: string[];
       clientId?: string;
       amount?: number;
       description?: string;
@@ -117,22 +122,39 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const orderIds = Array.from(
       new Set([...(Array.isArray(body.orderIds) ? body.orderIds : []), ...(body.orderId ? [body.orderId] : [])].filter(Boolean))
     );
+    const transactionIds = Array.from(
+      new Set([...(Array.isArray(body.transactionIds) ? body.transactionIds : []), ...(body.transactionId ? [body.transactionId] : [])].filter(Boolean))
+    );
     const primaryOrderId = body.orderId || orderIds[0] || null;
 
-    if (primaryOrderId && orderIds.length <= 1 && body.reuseActive !== false) {
+    if ((orderIds.length > 0 || transactionIds.length > 0) && body.reuseActive !== false) {
       const minExpires = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+      const targetOrdersKey = [...orderIds].sort().join(',');
+      const targetTxsKey = [...transactionIds].sort().join(',');
+
       const { data: existingList } = await admin
         .from('pix_charges')
         .select('*')
         .eq('user_id', user.id)
-        .eq('order_id', primaryOrderId)
         .eq('status', 'ATIVA')
         .not('pix_copia_e_cola', 'is', null)
         .gt('expires_at', minExpires)
         .order('created_at', { ascending: false })
-        .limit(5);
+        .limit(20);
 
-      const reusable = (existingList || []).find((c) => Math.abs(Number(c.amount) - amount) < 0.01);
+      const reusable = (existingList || []).find((c) => {
+        if (Math.abs(Number(c.amount) - amount) >= 0.01) return false;
+        const cOrders = Array.from(
+          new Set([
+            ...(Array.isArray(c.order_ids) ? (c.order_ids as string[]) : []),
+            ...(c.order_id ? [String(c.order_id)] : []),
+          ].filter(Boolean))
+        ).sort().join(',');
+        const cTxs = Array.from(
+          new Set((Array.isArray(c.transaction_ids) ? (c.transaction_ids as string[]) : []).filter(Boolean))
+        ).sort().join(',');
+        return cOrders === targetOrdersKey && cTxs === targetTxsKey;
+      });
       if (reusable) {
         sendJson(res, 200, { charge: reusable, reused: true });
         return;
@@ -157,6 +179,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         provider: 'sicredi_pix',
         order_id: primaryOrderId,
         order_ids: orderIds,
+        transaction_ids: transactionIds,
         client_id: body.clientId || null,
         txid: created.txid,
         amount: Number(amount.toFixed(2)),

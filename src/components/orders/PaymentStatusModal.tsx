@@ -723,7 +723,7 @@ export const PaymentStatusModal: React.FC<PaymentStatusModalProps> = ({
             >
               Cancelar
             </button>
-            {!isTxMode && Number(customAmount || totalSumToPay) > 0 && (
+            {Number(customAmount || totalSumToPay) > 0 && (
               <button
                 type="button"
                 onClick={() => setIsPixModalOpen(true)}
@@ -747,18 +747,22 @@ export const PaymentStatusModal: React.FC<PaymentStatusModalProps> = ({
           <PixChargeModal
             isOpen={isPixModalOpen}
             onClose={() => setIsPixModalOpen(false)}
-            orderId={!isMultiple ? targetOrders[0]?.id : undefined}
-            orderIds={targetOrders.map((o) => o.id).filter(Boolean)}
+            orderId={!isTxMode && !isMultiple ? targetOrders[0]?.id : undefined}
+            orderIds={!isTxMode ? targetOrders.map((o) => o.id).filter(Boolean) : undefined}
+            transactionId={isTxMode ? (targetOrders[0]?.id || targetOrders[0]?.rawTx?.id) : undefined}
             customerName={targetClient?.name}
             customerPhone={targetClient?.phone}
             amount={Number(customAmount || totalSumToPay)}
             description={
-              isMultiple
+              isTxMode
+                ? (targetOrders[0]?.description || `Recebimento (${targetClient?.name || 'Cliente'})`)
+                : isMultiple
                 ? `Quitação ${targetOrders.length} pedidos (${targetClient?.name || 'Cliente'})`
                 : `Pedido #${targetOrders[0]?.order_number || targetOrders[0]?.id?.slice(0, 6)}`
             }
             onPaid={() => {
               setIsPixModalOpen(false);
+              window.dispatchEvent(new CustomEvent('borda_orders_changed'));
               if (onStatusUpdated) onStatusUpdated();
               onClose();
             }}

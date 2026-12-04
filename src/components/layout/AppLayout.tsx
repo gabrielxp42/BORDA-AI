@@ -301,6 +301,64 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
     return () => window.removeEventListener('focus', checkUnsynced);
   }, [location.pathname]);
 
+  // Escuta em tempo real pagamentos Pix confirmados (webhook) e alterações de pedidos
+  useEffect(() => {
+    if (!user?.id) return;
+
+    let ordersDebounce: number | null = null;
+    const triggerRefresh = () => {
+      window.dispatchEvent(new CustomEvent('borda_orders_changed'));
+    };
+
+    const channel = supabase
+      .channel(`borda-pix-live-${user.id}`)
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'pix_charges',
+          filter: `user_id=eq.${user.id}`,
+        },
+        (payload: any) => {
+          const updated = payload?.new;
+          const prev = payload?.old;
+          if (!updated || updated.status !== 'CONCLUIDA') return;
+          if (prev?.status === 'CONCLUIDA' && prev?.settled_at) return;
+
+          const win = window as any;
+          if (!win.__bordaNotifiedPixTxids) win.__bordaNotifiedPixTxids = new Set<string>();
+          if (updated.txid && !win.__bordaNotifiedPixTxids.has(updated.txid)) {
+            win.__bordaNotifiedPixTxids.add(updated.txid);
+            const valStr = Number(updated.amount || 0).toFixed(2).replace('.', ',');
+            toast.success(`💰 Pix de R$ ${valStr} recebido e baixado automaticamente!`, { duration: 7000 });
+          }
+
+          triggerRefresh();
+          window.setTimeout(triggerRefresh, 700);
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'orders',
+          filter: `user_id=eq.${user.id}`,
+        },
+        () => {
+          if (ordersDebounce) window.clearTimeout(ordersDebounce);
+          ordersDebounce = window.setTimeout(triggerRefresh, 350);
+        }
+      )
+      .subscribe();
+
+    return () => {
+      if (ordersDebounce) window.clearTimeout(ordersDebounce);
+      supabase.removeChannel(channel);
+    };
+  }, [user?.id]);
+
   useEffect(() => {
     // Executa a checagem em segundo plano dos lembretes automáticos de parcelamentos da Gabi AI
     processGabiInstallmentReminders().then(({ sentCount }) => {

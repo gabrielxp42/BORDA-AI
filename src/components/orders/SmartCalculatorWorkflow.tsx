@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
   X, UserPlus, Calendar, Plus, Trash2, Package, Save, Lock, Layers, Sparkles, 
@@ -146,6 +146,8 @@ export const SmartCalculatorWorkflow: React.FC<SmartCalculatorWorkflowProps> = (
   const [observations, setObservations] = useState('');
   const [isPrivate, setIsPrivate] = useState(false);
   const [isSaving, setIsSaving] = useState(false);  const [depositAmount, setDepositAmount] = useState<number>(0);
+  const [isSharingWhatsApp, setIsSharingWhatsApp] = useState(false);
+  const shareWhatsAppLockRef = useRef(false);
   const [discountPercent, setDiscountPercent] = useState<number>(0);
   const [activeMatrixTab, setActiveMatrixTab] = useState<'client' | 'global'>('client');
   const [globalMatrices, setGlobalMatrices] = useState<Matrix[]>([]);
@@ -1051,6 +1053,10 @@ export const SmartCalculatorWorkflow: React.FC<SmartCalculatorWorkflowProps> = (
                   : `💳 *Dados para Pagamento via PIX:*\nChave PIX: *${settings.pixKey || 'Consulte a chave no ateliê'}*`);
               }
 
+              if (shouldSendAutoPix && autoPixAmount > 0) {
+                msgLines.push(`⚡ *Pix Automático (baixa imediata):* copie o código *Pix Copia e Cola* da mensagem abaixo e cole no app do seu banco.`);
+              }
+
               msgLines.push(`\nQualquer dúvida estamos à disposição! — ${settings.systemName}`);
               const autoMsg = msgLines.join('\n\n');
 
@@ -1081,15 +1087,34 @@ export const SmartCalculatorWorkflow: React.FC<SmartCalculatorWorkflowProps> = (
                 if (shouldSendAutoPix && autoPixAmount > 0) {
                   updateStep(taskId, 'pix', 'loading');
                   updateTask(taskId, { progress: 80 });
-                  await sendAutoPixViaEvolution({
-                    orderId: autoPixOrderId,
-                    clientId: selectedClientId,
-                    customerName: clientName,
-                    phone: clientData.phone,
-                    amount: autoPixAmount,
-                    description: autoPixDesc,
-                  });
-                  updateStep(taskId, 'pix', 'completed');
+                  try {
+                    await sendAutoPixViaEvolution({
+                      orderId: autoPixOrderId,
+                      clientId: selectedClientId,
+                      customerName: clientName,
+                      phone: clientData.phone,
+                      amount: autoPixAmount,
+                      description: autoPixDesc,
+                      skipIntro: shouldSendTextAutomation,
+                    });
+                    updateStep(taskId, 'pix', 'completed');
+                  } catch (pixErr: any) {
+                    if (shouldSendTextAutomation) {
+                      updateStep(taskId, 'pix', 'error');
+                      updateStep(taskId, 'done', 'completed');
+                      updateTask(taskId, {
+                        progress: 100,
+                        status: 'error',
+                        error: pixErr?.message || 'Falha ao enviar Pix Sicredi',
+                      });
+                      toast.error(
+                        `Aviso enviado, mas falhou ao enviar Pix Sicredi: ${pixErr?.message || 'erro desconhecido'}`,
+                        { id: toastId }
+                      );
+                      return;
+                    }
+                    throw pixErr;
+                  }
                 }
 
                 updateStep(taskId, 'done', 'completed');
@@ -1133,11 +1158,15 @@ export const SmartCalculatorWorkflow: React.FC<SmartCalculatorWorkflowProps> = (
   };
 
   const handleShareWhatsApp = async () => {
+    if (shareWhatsAppLockRef.current || isSharingWhatsApp) return;
+
     if (!selectedClientId) {
       toast.error('Selecione um cliente para enviar a cobrança.');
       return;
     }
-    
+
+    shareWhatsAppLockRef.current = true;
+    setIsSharingWhatsApp(true);
     setIsAddingNewMatrix(false);
 
     try {
@@ -1175,6 +1204,10 @@ export const SmartCalculatorWorkflow: React.FC<SmartCalculatorWorkflowProps> = (
         message += `\n\n💳 *Chave PIX:* *${settings.pixKey}*`;
       }
 
+      if (shouldSendAutoPix) {
+        message += `\n\n⚡ *Pix Automático (baixa imediata):* copie o código *Pix Copia e Cola* da mensagem abaixo e cole no app do seu banco.`;
+      }
+
       message += `\n\n✨ Ficamos no aguardo da sua confirmação para iniciar a produção!`;
 
       // 1. Adiciona a tarefa ao painel flutuante de TAREFAS EM SEGUNDO PLANO (TaskDock)
@@ -1210,6 +1243,7 @@ export const SmartCalculatorWorkflow: React.FC<SmartCalculatorWorkflowProps> = (
               phone: client.phone,
               amount: effectiveTotal,
               description: `Orçamento - ${matrixName || 'Bordado'} (${clientName})`,
+              skipIntro: true,
             });
             updateStep(taskId, 'pix', 'completed');
           } catch (pixErr: any) {
@@ -1259,6 +1293,9 @@ export const SmartCalculatorWorkflow: React.FC<SmartCalculatorWorkflowProps> = (
       }
     } catch (err: any) {
       toast.error('Erro ao processar cobrança via WhatsApp.');
+    } finally {
+      shareWhatsAppLockRef.current = false;
+      setIsSharingWhatsApp(false);
     }
   };
 
@@ -2538,11 +2575,12 @@ export const SmartCalculatorWorkflow: React.FC<SmartCalculatorWorkflowProps> = (
                   <button
                     type="button"
                     onClick={handleShareWhatsApp}
-                    className="w-full py-3.5 rounded-2xl font-black text-xs uppercase flex items-center justify-center gap-2 transition-all active:scale-[0.98] text-white shadow-lg shadow-orange-500/25 hover:opacity-90"
+                    disabled={isSharingWhatsApp}
+                    className="w-full py-3.5 rounded-2xl font-black text-xs uppercase flex items-center justify-center gap-2 transition-all active:scale-[0.98] text-white shadow-lg shadow-orange-500/25 hover:opacity-90 disabled:opacity-60 disabled:cursor-not-allowed"
                     style={{ background: 'linear-gradient(135deg, #f97316 0%, #ea580c 100%)' }}
                   >
                     <Send className="h-4 w-4" />
-                    <span>💰 Cobrar Cliente</span>
+                    <span>{isSharingWhatsApp ? 'Enviando Cobrança...' : '💰 Cobrar Cliente'}</span>
                   </button>
                 )}
               </div>

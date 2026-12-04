@@ -11,6 +11,7 @@ import { useCompanySettings } from '@/contexts/CompanySettingsContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { useProfile } from '@/contexts/ProfileContext';
 import { formatCurrency } from '@/utils/currencyFormatter';
+import { outstandingOrderAmount, isOrderInAgreement } from '@/utils/paymentHelper';
 import { generateOrderPDFBase64, generateClientStatementPDFBase64 } from '@/services/pdfGenerator';
 import { useBackgroundTasks } from '@/hooks/useBackgroundTasks';
 
@@ -99,10 +100,20 @@ export const WhatsAppBillingModal: React.FC<WhatsAppBillingModalProps> = ({ isOp
     }
 
     const targetPhone = phoneNumber.trim();
-    const msgText = message;
     const isPdfAttached = attachPDF;
     const shouldSendAutoPix = pixGatewayReady && includeAutoPix && Number(clientData.totalAmount) > 0;
+    const msgText = shouldSendAutoPix
+      ? `${message.trim()}\n\n⚡ *Pix Automático (baixa imediata):* copie o código *Pix Copia e Cola* da mensagem abaixo e cole no app do seu banco.`
+      : message;
     const cData = clientData;
+    const realOrderIds = (cData.orders || [])
+      .filter((o: any) => !o.isManualTx && !isOrderInAgreement(o))
+      .map((o: any) => o.id)
+      .filter(Boolean);
+    const manualTxIds = (cData.orders || [])
+      .filter((o: any) => Boolean(o.isManualTx))
+      .map((o: any) => o.id)
+      .filter(Boolean);
 
     setIsSending(true);
     onClose();
@@ -139,7 +150,7 @@ export const WhatsAppBillingModal: React.FC<WhatsAppBillingModalProps> = ({ isOp
           if (cData.orders && cData.orders.length > 0) {
             const statementOrders = cData.orders.map((o: any) => {
               const total = Number(o.total_amount || 0);
-              const pending = o.payment_status === 'half_paid' ? total * 0.5 : total;
+              const pending = o.isManualTx ? total : outstandingOrderAmount({ ...o, total_amount: total });
               return {
                 id: o.id,
                 orderNumber: o.order_number,
@@ -198,12 +209,16 @@ export const WhatsAppBillingModal: React.FC<WhatsAppBillingModalProps> = ({ isOp
           updateStep(taskId, 'pix', 'loading');
           updateTask(taskId, { progress: 85 });
           await sendAutoPixViaEvolution({
-            orderIds: (cData.orders || []).map((o: any) => o.id).filter(Boolean),
+            orderId: realOrderIds.length === 1 && manualTxIds.length === 0 ? realOrderIds[0] : undefined,
+            orderIds: realOrderIds,
+            transactionId: manualTxIds.length === 1 && realOrderIds.length === 0 ? manualTxIds[0] : undefined,
+            transactionIds: manualTxIds,
             clientId: cData.id,
             customerName: cData.name,
             phone: targetPhone,
             amount: Number(cData.totalAmount),
             description: `Fechamento ${cData.orderCount} pedido(s) - ${cData.name}`,
+            skipIntro: true,
           });
           updateStep(taskId, 'pix', 'completed');
         }
@@ -329,7 +344,7 @@ export const WhatsAppBillingModal: React.FC<WhatsAppBillingModalProps> = ({ isOp
                 </div>
                 <div>
                   <span className="text-xs font-bold text-white block">Enviar Cobrança Pix Automática (Sicredi)</span>
-                  <span className="text-[10px] text-zinc-400">Envia QR Code + Copia e Cola com baixa automática</span>
+                  <span className="text-[10px] text-zinc-400">Envia Pix Copia e Cola com baixa automática</span>
                 </div>
               </div>
 
@@ -396,22 +411,36 @@ export const WhatsAppBillingModal: React.FC<WhatsAppBillingModalProps> = ({ isOp
           </button>
         </div>
 
-        {clientData && (
-          <PixChargeModal
-            isOpen={isPixModalOpen}
-            onClose={() => setIsPixModalOpen(false)}
-            orderIds={(clientData.orders || []).map((o: any) => o.id).filter(Boolean)}
-            clientId={clientData.id}
-            customerName={clientData.name}
-            customerPhone={phoneNumber}
-            amount={Number(clientData.totalAmount)}
-            description={`Fechamento ${clientData.orderCount} pedido(s) - ${clientData.name}`}
-            onPaid={() => {
-              setIsPixModalOpen(false);
-              onClose();
-            }}
-          />
-        )}
+        {clientData && (() => {
+          const modalOrderIds = (clientData.orders || [])
+            .filter((o: any) => !o.isManualTx && !isOrderInAgreement(o))
+            .map((o: any) => o.id)
+            .filter(Boolean);
+          const modalTxIds = (clientData.orders || [])
+            .filter((o: any) => Boolean(o.isManualTx))
+            .map((o: any) => o.id)
+            .filter(Boolean);
+          return (
+            <PixChargeModal
+              isOpen={isPixModalOpen}
+              onClose={() => setIsPixModalOpen(false)}
+              orderId={modalOrderIds.length === 1 && modalTxIds.length === 0 ? modalOrderIds[0] : undefined}
+              orderIds={modalOrderIds}
+              transactionId={modalTxIds.length === 1 && modalOrderIds.length === 0 ? modalTxIds[0] : undefined}
+              transactionIds={modalTxIds}
+              clientId={clientData.id}
+              customerName={clientData.name}
+              customerPhone={phoneNumber}
+              amount={Number(clientData.totalAmount)}
+              description={`Fechamento ${clientData.orderCount} pedido(s) - ${clientData.name}`}
+              onPaid={() => {
+                setIsPixModalOpen(false);
+                window.dispatchEvent(new CustomEvent('borda_orders_changed'));
+                onClose();
+              }}
+            />
+          );
+        })()}
 
       </div>
     </div>
