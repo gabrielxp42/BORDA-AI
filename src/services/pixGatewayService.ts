@@ -1,5 +1,6 @@
 import { supabase } from '@/integrations/supabase/client';
 import { sendEvolutionText } from '@/services/whatsappService';
+import { getStoredTemplates, formatEmbroideryTemplate } from '@/services/whatsappTemplatesService';
 import { outstandingOrderAmount } from '@/utils/paymentHelper';
 import { renderQrCodePngDataUrl } from '@/utils/qrCodePng';
 
@@ -205,19 +206,23 @@ export async function sendAutoPixViaEvolution(input: {
   }
 
   // No WhatsApp o cliente já está no celular: não enviamos imagem de QR Code (ninguém consegue
-  // escanear a própria tela). Enviamos apenas texto limpo + mensagem isolada só com o Copia e Cola.
+  // escanear a própria tela). Enviamos apenas texto limpo + mensagem isolada só com o Copia e Cola bruto.
   if (!input.skipIntro) {
-    const summaryText =
-      `💳 *Pix Automático (Sicredi)*\n` +
-      `📌 ${input.description}\n` +
-      `💵 *Valor:* *R$ ${amount.toFixed(2)}*\n\n` +
-      `👇 Copie o código da mensagem abaixo e cole no app do seu banco. A baixa é automática! ✅`;
+    const tpl = getStoredTemplates().find((t) => t.id === 'tpl_pix_automatico');
+    const summaryText = tpl
+      ? formatEmbroideryTemplate(tpl.templateText, {
+          nome_cliente: input.customerName || 'Cliente',
+          nome_matriz: input.description,
+          numero_pedido: input.orderId ? input.orderId.slice(0, 6) : 'Avulso',
+          valor_total: `R$ ${amount.toFixed(2)}`,
+        })
+      : `💳 *Pix Automático (Sicredi)*\n📌 ${input.description}\n💵 *Valor:* *R$ ${amount.toFixed(2)}*\n\n👇 Copie o código da mensagem abaixo e cole no app do seu banco. A baixa é automática! ✅`;
 
     await sendEvolutionText(input.phone, summaryText);
     await new Promise((r) => setTimeout(r, 500));
   }
 
-  await sendEvolutionText(input.phone, brcode);
+  await sendEvolutionText(input.phone, brcode, { raw: true });
 
   return charge;
 }

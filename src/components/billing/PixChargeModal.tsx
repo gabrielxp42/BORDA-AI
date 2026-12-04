@@ -18,6 +18,7 @@ import {
   type PixChargeRecord,
 } from '@/services/pixGatewayService';
 import { sendEvolutionText } from '@/services/whatsappService';
+import { getStoredTemplates, formatEmbroideryTemplate } from '@/services/whatsappTemplatesService';
 
 interface PixChargeModalProps {
   isOpen: boolean;
@@ -173,16 +174,23 @@ export const PixChargeModal: React.FC<PixChargeModalProps> = ({
 
     setSendingWhatsApp(true);
     try {
-      const caption =
-        `Olá${customerName ? `, *${customerName}*` : ''}! 👋\n\n` +
-        `Segue o *Pix Automático (Sicredi)* referente a:\n` +
-        `📌 ${description}\n` +
-        `💵 *Valor:* *R$ ${Number(effectiveAmount).toFixed(2)}*\n\n` +
-        `👇 Copie o *Pix Copia e Cola* da mensagem abaixo e cole no app do seu banco. A baixa é automática! ✅`;
+      const tpl = getStoredTemplates().find((t) => t.id === 'tpl_pix_automatico');
+      const caption = tpl
+        ? formatEmbroideryTemplate(tpl.templateText, {
+            nome_cliente: customerName || 'Cliente',
+            nome_matriz: description,
+            numero_pedido: orderId ? orderId.slice(0, 6) : 'Avulso',
+            valor_total: `R$ ${Number(effectiveAmount).toFixed(2)}`,
+          })
+        : `Olá${customerName ? `, *${customerName}*` : ''}! 👋\n\n` +
+          `Segue o *Pix Automático (Sicredi)* referente a:\n` +
+          `📌 ${description}\n` +
+          `💵 *Valor:* *R$ ${Number(effectiveAmount).toFixed(2)}*\n\n` +
+          `👇 Copie o *Pix Copia e Cola* da mensagem abaixo e cole no app do seu banco. A baixa é automática! ✅`;
 
       await sendEvolutionText(phone.trim(), caption);
       await new Promise((r) => setTimeout(r, 500));
-      await sendEvolutionText(phone.trim(), brcode);
+      await sendEvolutionText(phone.trim(), brcode, { raw: true });
       toast.success('Pix Copia e Cola enviado no WhatsApp do cliente!');
     } catch (err: any) {
       toast.error(err?.message || 'Erro ao enviar Pix via WhatsApp.');

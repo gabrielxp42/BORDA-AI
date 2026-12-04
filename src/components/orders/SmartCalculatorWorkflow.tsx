@@ -1054,7 +1054,12 @@ export const SmartCalculatorWorkflow: React.FC<SmartCalculatorWorkflowProps> = (
               }
 
               if (shouldSendAutoPix && autoPixAmount > 0) {
-                msgLines.push(`⚡ *Pix Automático (baixa imediata):* copie o código *Pix Copia e Cola* da mensagem abaixo e cole no app do seu banco.`);
+                const pixFooterTpl = findTemplate('tpl_pix_aviso_rodape');
+                msgLines.push(
+                  pixFooterTpl
+                    ? formatEmbroideryTemplate(pixFooterTpl.templateText, gabiContext)
+                    : `⚡ *Pix Automático (baixa imediata):* copie o código *Pix Copia e Cola* da mensagem abaixo e cole no app do seu banco.`
+                );
               }
 
               msgLines.push(`\nQualquer dúvida estamos à disposição! — ${settings.systemName}`);
@@ -1205,7 +1210,16 @@ export const SmartCalculatorWorkflow: React.FC<SmartCalculatorWorkflowProps> = (
       }
 
       if (shouldSendAutoPix) {
-        message += `\n\n⚡ *Pix Automático (baixa imediata):* copie o código *Pix Copia e Cola* da mensagem abaixo e cole no app do seu banco.`;
+        const pixFooterTpl = getStoredTemplates().find((t) => t.id === 'tpl_pix_aviso_rodape');
+        message += `\n\n${
+          pixFooterTpl
+            ? formatEmbroideryTemplate(pixFooterTpl.templateText, {
+                nome_cliente: clientName,
+                valor_total: formattedTotal,
+                nome_oficina: settings.systemName,
+              })
+            : '⚡ *Pix Automático (baixa imediata):* copie o código *Pix Copia e Cola* da mensagem abaixo e cole no app do seu banco.'
+        }`;
       }
 
       message += `\n\n✨ Ficamos no aguardo da sua confirmação para iniciar a produção!`;

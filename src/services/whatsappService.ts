@@ -423,12 +423,17 @@ function extractEvolutionError(data: any): string | null {
 /**
  * Envia mensagem direta de texto via Edge Function whatsapp-proxy (idêntico ao DIRECT-AI-GB)
  */
-export async function sendEvolutionText(phone: string, message: string): Promise<any> {
+export async function sendEvolutionText(
+  phone: string,
+  message: string,
+  opts?: { raw?: boolean }
+): Promise<any> {
   const cleanPhone = formatWhatsAppNumber(phone);
+  const isRawPix = Boolean(opts?.raw) || /^000201/i.test((message || '').trim());
 
-  // 🛡️ BLINDAGEM ANTI-BANIMENTO (Simulação Humana & Anti-Hash)
-  const safeMessage = humanizeMessageText(message);
-  const typingDelayMs = calculateHumanTypingDelay(safeMessage);
+  // 🛡️ BLINDAGEM ANTI-BANIMENTO (nunca altera código Pix Copia e Cola bruto)
+  const safeMessage = isRawPix ? message.trim() : humanizeMessageText(message);
+  const typingDelayMs = isRawPix ? 800 : calculateHumanTypingDelay(safeMessage);
   await waitAntiBanJitterDelay(safeMessage.length);
 
   // A instância vem SEMPRE do usuário logado — nunca de outro perfil.

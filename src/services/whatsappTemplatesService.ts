@@ -148,17 +148,55 @@ export const DEFAULT_TEMPLATES: WhatsAppTemplate[] = [
     enabled: true,
     templateText: 'Olá *{nome_cliente}*! 📦 Confirmamos que as suas *{quantidade_pecas}* do pedido *#{numero_pedido}* (*{nome_matriz}*) foram recebidas com sucesso na oficina da *{nome_oficina}* e deram entrada no sistema de produção.',
     availableTags: ['{nome_cliente}', '{quantidade_pecas}', '{numero_pedido}', '{nome_matriz}', '{nome_oficina}']
+  },
+  {
+    id: 'tpl_pix_automatico',
+    title: '⚡ Cobrança Pix Automático (Sicredi)',
+    category: 'cobranca',
+    description: 'Mensagem enviada antes do código Pix Copia e Cola ao cobrar via modal ou envio automático avulso',
+    triggerEvent: 'cobranca_pix',
+    enabled: true,
+    templateText: 'Olá *{nome_cliente}*! 👋\n\nSegue o *Pix Automático (Sicredi)* referente a:\n📌 *{nome_matriz}* (Pedido *#{numero_pedido}*)\n💵 *Valor:* *{valor_total}*\n\n👇 Copie o *Pix Copia e Cola* da mensagem abaixo e cole no app do seu banco. A baixa é automática! ✅',
+    availableTags: ['{nome_cliente}', '{nome_matriz}', '{numero_pedido}', '{valor_total}', '{nome_oficina}']
+  },
+  {
+    id: 'tpl_pix_aviso_rodape',
+    title: '🔗 Rodapé Pix Automático (Junto com Orçamento/Entrada)',
+    category: 'cobranca',
+    description: 'Linha adicionada ao final do orçamento ou entrada de pedido quando o Pix Automático está ativado',
+    triggerEvent: 'cobranca_pix',
+    enabled: true,
+    templateText: '⚡ *Pix Automático (baixa imediata):* copie o código *Pix Copia e Cola* da mensagem abaixo e cole no app do seu banco.',
+    availableTags: ['{nome_cliente}', '{valor_total}', '{nome_oficina}']
+  },
+  {
+    id: 'tpl_comprovante_pix_recebido',
+    title: '✅ Comprovante de Pagamento Pix Recebido',
+    category: 'cobranca',
+    description: 'Recibo automático enviado ao cliente após a confirmação do Pix no banco',
+    triggerEvent: 'cobranca_pix',
+    enabled: true,
+    templateText: '*{nome_oficina}* — Confirmamos o recebimento do seu pagamento via Pix! ✅\n\n👤 *Cliente:* {nome_cliente}\n📋 *Referência:* Pedido *#{numero_pedido}*\n💵 *Valor:* *{valor_total}*\n💳 *Forma:* PIX Automático (Sicredi)\n\nAgradecemos a preferência! Qualquer dúvida, estamos à disposição.',
+    availableTags: ['{nome_oficina}', '{nome_cliente}', '{numero_pedido}', '{valor_total}']
   }
 ];
 
 const STORAGE_TEMPLATES_KEY = 'borda_gabi_whatsapp_templates_v1';
+
+function mergeWithDefaultTemplates(saved: WhatsAppTemplate[]): WhatsAppTemplate[] {
+  const existingIds = new Set(saved.map((t) => t.id));
+  const missingDefaults = DEFAULT_TEMPLATES.filter((d) => !existingIds.has(d.id));
+  return missingDefaults.length > 0 ? [...saved, ...missingDefaults] : saved;
+}
 
 export function getStoredTemplates(): WhatsAppTemplate[] {
   try {
     const raw = localStorage.getItem(STORAGE_TEMPLATES_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return mergeWithDefaultTemplates(parsed as WhatsAppTemplate[]);
+      }
     }
   } catch { /* fallback */ }
   return DEFAULT_TEMPLATES;
@@ -174,8 +212,9 @@ export async function fetchCloudTemplates(): Promise<WhatsAppTemplate[]> {
       .maybeSingle();
 
     if (data?.whatsapp_templates && Array.isArray(data.whatsapp_templates) && data.whatsapp_templates.length > 0) {
-      localStorage.setItem(STORAGE_TEMPLATES_KEY, JSON.stringify(data.whatsapp_templates));
-      return data.whatsapp_templates as WhatsAppTemplate[];
+      const merged = mergeWithDefaultTemplates(data.whatsapp_templates as WhatsAppTemplate[]);
+      localStorage.setItem(STORAGE_TEMPLATES_KEY, JSON.stringify(merged));
+      return merged;
     }
   } catch (err) {
     console.warn('[WhatsApp Templates] Erro ao buscar templates da nuvem:', err);
@@ -223,9 +262,12 @@ export function formatEmbroideryTemplate(templateText: string, context: Record<s
   // Substitui cada variável se presente no contexto
   EMBROIDERY_VARIABLES.forEach(item => {
     const tagKey = item.tag.replace(/[{}]/g, '');
-    const val = context[tagKey] ?? context[item.tag] ?? item.example;
-    result = result.replace(new RegExp(item.tag.replace(/[-[\]{}()*+?.:\\^$|#\s]/g, '\\$&'), 'g'), String(val));
+    let val = context[tagKey] ?? context[item.tag] ?? item.example;
+    if (tagKey === 'numero_pedido' && typeof val === 'string') {
+      val = val.replace(/^#+/, '').trim();
+    }
+    result = result.replace(new RegExp(item.tag.replace(/[-[\]{}()*+?.:\\^$|#\s]/g, '\\$&'), 'g'), String(val).trim());
   });
 
-  return result;
+  return result.replace(/##+/g, '#');
 }

@@ -25,6 +25,11 @@ const STORAGE_DAILY_KEY = 'borda_wa_anti_ban_daily_tracker';
 export function humanizeMessageText(originalText: string): string {
   if (!originalText) return originalText;
 
+  // NUNCA alterar código Pix Copia e Cola (EMV) — qualquer caractere invisível ou sufixo invalida o CRC16 no banco!
+  if (/^000201/i.test(originalText.trim())) {
+    return originalText.trim();
+  }
+
   let text = originalText;
 
   // Variantes de Saudação (se contiver "Olá ")
@@ -43,16 +48,11 @@ export function humanizeMessageText(originalText: string): string {
   const randomClosing = closings[Math.floor(Math.random() * closings.length)];
   text = text.replace(/Qualquer dúvida estamos à disposição!/gi, randomClosing);
 
-  // Adiciona Caracteres Invisíveis (Zero-Width Space \u200B) em posições aleatórias
-  // Isso altera a assinatura SHA256 do texto no WhatsApp sem mudar o visual para o cliente!
+  // Adiciona Caracteres Invisíveis (Zero-Width Space \u200B) no final para variar o hash SHA256 sem poluir visualmente
   const zwspCount = Math.floor(Math.random() * 3) + 1;
   const zwspString = '\u200B'.repeat(zwspCount);
-  
-  // Anexa um micro-token de rastreio anti-hash no final
-  const now = new Date();
-  const timeToken = `\u200B\n\n_${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')}_`;
 
-  return text + zwspString + timeToken;
+  return text + zwspString;
 }
 
 /**
