@@ -1,5 +1,6 @@
 import { parseLocalDate } from '@/utils/dateHelper';
 import { parsePaymentMetadata } from '@/utils/paymentHelper';
+import { resolveBordaOrderPixQrForPrint } from './pixGatewayService';
 import jsPDF from 'jspdf';
 import html2canvas from 'html2canvas';
 
@@ -32,6 +33,9 @@ export interface OrderPDFData {
   pixKey?: string;
   workingHours?: string;
   canSeeFinancials?: boolean;
+  pixQrDataUrl?: string;
+  pixAmount?: number;
+  pixExpiresAt?: string | null;
 }
 
 const formatItemDesc = (desc?: string): string => {
@@ -214,8 +218,24 @@ const getOrderHTML = (order: OrderPDFData) => {
       <table class="summary-table">
         <tr>
           <td class="payment-info-cell">
-            <div class="payment-info-title">🔑 Dados para Pagamento & Atendimento</div>
-            <div class="payment-info-text">${canSee && order.pixKey ? `Chave PIX:&nbsp;<strong>${order.pixKey}</strong><br/>` : ''}${order.workingHours ? `Horário de Funcionamento: <strong>${order.workingHours}</strong><br/>` : ''}</div>
+            ${canSee && order.pixQrDataUrl ? `
+              <div style="display: flex; align-items: center; gap: 12px;">
+                <div style="flex-shrink: 0; background: #ffffff; padding: 5px; border-radius: 10px; border: 1px solid #a7f3d0;">
+                  <img src="${order.pixQrDataUrl}" alt="QR Code Pix" style="width: 84px; height: 84px; display: block;" />
+                </div>
+                <div style="flex: 1;">
+                  <div style="font-size: 10px; font-weight: 800; color: #047857; text-transform: uppercase; margin-bottom: 3px;">⚡ Pague via Pix (Baixa Automática)</div>
+                  <div style="font-size: 11px; color: #064e3b; line-height: 1.45;">
+                    Valor a Pagar: <strong>${new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(order.pixAmount ?? order.totalAmount ?? 0)}</strong><br/>
+                    Escaneie o QR Code ao lado no app do seu banco.${order.pixExpiresAt ? `<br/><span style="font-size: 10px; color: #475569;">Válido até ${new Date(order.pixExpiresAt).toLocaleDateString('pt-BR')}</span>` : ''}
+                  </div>
+                  ${order.workingHours ? `<div style="font-size: 10px; color: #78350f; margin-top: 4px;">Horário: <strong>${order.workingHours}</strong></div>` : ''}
+                </div>
+              </div>
+            ` : `
+              <div class="payment-info-title">🔑 Dados para Pagamento & Atendimento</div>
+              <div class="payment-info-text">${canSee && order.pixKey ? `Chave PIX:&nbsp;<strong>${order.pixKey}</strong><br/>` : ''}${order.workingHours ? `Horário de Funcionamento: <strong>${order.workingHours}</strong><br/>` : ''}</div>
+            `}
           </td>
           ${canSee ? `
             <td class="total-cell">
@@ -232,8 +252,29 @@ const getOrderHTML = (order: OrderPDFData) => {
   `;
 };
 
-export const printOrderReceipt = (order: OrderPDFData) => {
-  const html = getOrderHTML(order);
+const enrichOrderWithPixQr = async (order: OrderPDFData): Promise<OrderPDFData> => {
+  if (order.canSeeFinancials === false || order.pixQrDataUrl) {
+    return order;
+  }
+  const pixQr = await resolveBordaOrderPixQrForPrint({
+    orderId: order.id,
+    orderNumber: order.orderNumber,
+    totalAmount: order.totalAmount,
+    paymentStatus: order.paymentStatus,
+    notes: order.notes,
+  });
+  if (!pixQr) return order;
+  return {
+    ...order,
+    pixQrDataUrl: pixQr.qrDataUrl,
+    pixAmount: pixQr.amount,
+    pixExpiresAt: pixQr.expiresAt,
+  };
+};
+
+export const printOrderReceipt = async (order: OrderPDFData): Promise<void> => {
+  const enrichedOrder = await enrichOrderWithPixQr(order);
+  const html = getOrderHTML(enrichedOrder);
   const existingFrame = document.getElementById('borda-print-iframe');
   if (existingFrame) existingFrame.remove();
   const iframe = document.createElement('iframe');
@@ -249,12 +290,13 @@ export const printOrderReceipt = (order: OrderPDFData) => {
   setTimeout(() => {
     iframe.contentWindow?.focus();
     iframe.contentWindow?.print();
-  }, 400);
+  }, 450);
 };
 
 export const generateOrderPDFBase64 = async (order: OrderPDFData): Promise<string> => {
+  const enrichedOrder = await enrichOrderWithPixQr(order);
   const container = document.createElement('div');
-  container.innerHTML = getOrderHTML(order);
+  container.innerHTML = getOrderHTML(enrichedOrder);
   container.style.position = 'fixed';
   container.style.top = '0';
   container.style.left = '-9999px';

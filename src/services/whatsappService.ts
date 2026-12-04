@@ -535,7 +535,7 @@ export async function sendEvolutionText(phone: string, message: string): Promise
  */
 export async function uploadPdfToStorageAndGetUrl(base64Data: string, fileName: string): Promise<{ url: string; tempPath: string } | null> {
   try {
-    const rawBase64 = base64Data.replace(/^data:application\/pdf;base64,/, '');
+    const rawBase64 = base64Data.replace(/^data:[^;]+;base64,/i, '');
     const binaryString = window.atob(rawBase64);
     const bytes = new Uint8Array(binaryString.length);
     for (let i = 0; i < binaryString.length; i++) {
@@ -603,13 +603,17 @@ export async function sendEvolutionMedia(
 
   const isImage = options.mediaType === 'image';
   const fileName = options.mediaName || (isImage ? 'imagem.jpg' : 'Orcamento.pdf');
-  const mimetype = isImage ? 'image/jpeg' : 'application/pdf';
+  const dataUrlMimeMatch = (options.mediaUrl || '').match(/^data:([^;]+);base64,/i);
+  const mimetype =
+    dataUrlMimeMatch?.[1] ||
+    (isImage ? (fileName.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg') : 'application/pdf');
 
-  // Tenta gerar Signed URL via Supabase Storage se for base64.
+  // Tenta gerar Signed URL via Supabase Storage apenas para documentos/PDFs.
+  // Para imagens PNG (como QR Code Pix), envia base64 puro para não ir para o bucket de PDFs.
   let finalMediaUrl = options.mediaUrl || '';
   let tempPathToClean: string | null = null;
 
-  if (finalMediaUrl.startsWith('data:') || finalMediaUrl.length > 500) {
+  if (!isImage && (finalMediaUrl.startsWith('data:') || finalMediaUrl.length > 500)) {
     const uploadResult = await uploadPdfToStorageAndGetUrl(finalMediaUrl, fileName);
     if (uploadResult) {
       finalMediaUrl = uploadResult.url;
@@ -621,6 +625,8 @@ export async function sendEvolutionMedia(
         finalMediaUrl = finalMediaUrl.split(',')[1] || '';
       }
     }
+  } else if (finalMediaUrl.startsWith('data:')) {
+    finalMediaUrl = finalMediaUrl.split(',')[1] || '';
   }
 
   if (!finalMediaUrl) {

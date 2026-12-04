@@ -1,5 +1,6 @@
 import { supabase } from '@/integrations/supabase/client';
 import { sendEvolutionMedia, sendEvolutionText } from '@/services/whatsappService';
+import { outstandingOrderAmount } from '@/utils/paymentHelper';
 import { renderQrCodePngDataUrl } from '@/utils/qrCodePng';
 
 export interface PixGatewayPublicConfig {
@@ -187,7 +188,7 @@ export async function sendAutoPixViaEvolution(input: {
     clientId: input.clientId,
     amount,
     description: input.description,
-    expirationSeconds: 3600,
+    expirationSeconds: 604800,
   });
 
   const brcode = charge.pix_copia_e_cola;
@@ -215,4 +216,61 @@ export async function sendAutoPixViaEvolution(input: {
   await sendEvolutionText(input.phone, brcode);
 
   return charge;
+}
+
+export interface PrintPixQrInfo {
+  qrDataUrl: string;
+  brcode: string;
+  amount: number;
+  expiresAt: string | null;
+  txid: string;
+}
+
+/**
+ * Resolve ou reaproveita uma cobrança Pix ATIVA do pedido para exibição em Nota A4 ou Cupom 80mm.
+ * Retorna `null` imediatamente se o tenant não tiver gateway Pix ativo ou se o pedido já estiver quitado.
+ */
+export async function resolveBordaOrderPixQrForPrint(input: {
+  orderId?: string | null;
+  orderNumber?: string | number;
+  totalAmount: number;
+  paymentStatus?: string;
+  notes?: string | null;
+}): Promise<PrintPixQrInfo | null> {
+  if (!input.orderId) return null;
+  const pendingAmount = outstandingOrderAmount({
+    id: input.orderId,
+    payment_status: input.paymentStatus,
+    total_amount: input.totalAmount,
+    notes: input.notes,
+  });
+  if (!Number.isFinite(pendingAmount) || pendingAmount <= 0) return null;
+
+  try {
+    const active = await isPixGatewayActive();
+    if (!active) return null;
+
+    const orderLabel = input.orderNumber ? `#${input.orderNumber}` : `#${input.orderId.slice(0, 6)}`;
+    const { charge } = await createPixCharge({
+      orderId: input.orderId,
+      amount: pendingAmount,
+      description: `Pedido ${orderLabel}`,
+      expirationSeconds: 604800,
+    });
+
+    const brcode = charge?.pix_copia_e_cola;
+    if (!brcode) return null;
+
+    const qrDataUrl = await renderQrCodePngDataUrl(brcode, 260);
+    return {
+      qrDataUrl,
+      brcode,
+      amount: Number(charge.amount || pendingAmount),
+      expiresAt: charge.expires_at ?? null,
+      txid: charge.txid,
+    };
+  } catch (err) {
+    console.warn('[pixGatewayService] Nao foi possivel anexar QR Pix na impressao:', err);
+    return null;
+  }
 }

@@ -96,6 +96,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       amount?: number;
       description?: string;
       expirationSeconds?: number;
+      reuseActive?: boolean;
     }>(req);
 
     const amount = Number(body.amount);
@@ -117,6 +118,27 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       new Set([...(Array.isArray(body.orderIds) ? body.orderIds : []), ...(body.orderId ? [body.orderId] : [])].filter(Boolean))
     );
     const primaryOrderId = body.orderId || orderIds[0] || null;
+
+    if (primaryOrderId && orderIds.length <= 1 && body.reuseActive !== false) {
+      const minExpires = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+      const { data: existingList } = await admin
+        .from('pix_charges')
+        .select('*')
+        .eq('user_id', user.id)
+        .eq('order_id', primaryOrderId)
+        .eq('status', 'ATIVA')
+        .not('pix_copia_e_cola', 'is', null)
+        .gt('expires_at', minExpires)
+        .order('created_at', { ascending: false })
+        .limit(5);
+
+      const reusable = (existingList || []).find((c) => Math.abs(Number(c.amount) - amount) < 0.01);
+      if (reusable) {
+        sendJson(res, 200, { charge: reusable, reused: true });
+        return;
+      }
+    }
+
     const txid = generateBordaTxid();
 
     const created = await createSicrediImmediateCharge(gateway, {
@@ -124,7 +146,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       pixKey,
       amount,
       description: body.description?.trim() || 'Pagamento de pedido Guacu Bordados',
-      expirationSeconds: body.expirationSeconds || 3600,
+      expirationSeconds: body.expirationSeconds || 604800,
     });
 
     const { data: inserted, error: insertErr } = await admin

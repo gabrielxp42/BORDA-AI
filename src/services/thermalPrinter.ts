@@ -1,11 +1,37 @@
 import { parseLocalDate } from '@/utils/dateHelper';
 import { OrderPDFData } from './pdfGenerator';
+import { resolveBordaOrderPixQrForPrint } from './pixGatewayService';
 import { parsePaymentMetadata } from '../utils/paymentHelper';
 import { format } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 
-export const printThermalReceipt = (order: OrderPDFData, canSeeFinancials: boolean = true) => {
+export const printThermalReceipt = async (order: OrderPDFData, canSeeFinancials: boolean = true) => {
+  const printWindow = window.open('', '_blank', 'width=450,height=600');
+  if (!printWindow) {
+    alert('Pop-up bloqueado. Permita pop-ups para imprimir a nota.');
+    return;
+  }
+  printWindow.document.open();
+  printWindow.document.write('<!DOCTYPE html><html><body style="font-family:monospace;padding:16px;font-size:12px;">Gerando cupom...</body></html>');
+  printWindow.document.close();
+
   const width = '80mm';
+
+  const pixQr = canSeeFinancials
+    ? (order.pixQrDataUrl
+        ? {
+            qrDataUrl: order.pixQrDataUrl,
+            amount: order.pixAmount ?? order.totalAmount,
+            expiresAt: order.pixExpiresAt ?? null,
+          }
+        : await resolveBordaOrderPixQrForPrint({
+            orderId: order.id,
+            orderNumber: order.orderNumber,
+            totalAmount: order.totalAmount,
+            paymentStatus: order.paymentStatus,
+            notes: order.notes,
+          }))
+    : null;
 
   // Format currency
   const formatCurrency = (value: number) => {
@@ -225,26 +251,33 @@ export const printThermalReceipt = (order: OrderPDFData, canSeeFinancials: boole
       </div>
       ` : ''}
 
+      ${pixQr ? `
+      <div class="separator"></div>
+      <div style="text-align: center; padding: 6px 0;">
+        <div style="font-size: 11px; font-weight: bold;">PAGUE VIA PIX (BAIXA AUTOMÁTICA)</div>
+        <div style="font-size: 11px; font-weight: bold; margin: 2px 0 6px;">VALOR: ${formatCurrency(pixQr.amount)}</div>
+        <img src="${pixQr.qrDataUrl}" alt="QR Code Pix" style="width: 145px; height: 145px; display: block; margin: 0 auto;" />
+        <div style="font-size: 9px; margin-top: 4px;">Escaneie no app do seu banco</div>
+        ${pixQr.expiresAt ? `<div style="font-size: 8.5px; color: #333;">Válido até ${format(new Date(pixQr.expiresAt), 'dd/MM/yyyy')}</div>` : ''}
+      </div>
+      ` : ''}
+
       <div class="footer">
         <p style="font-weight: bold; margin-bottom: 2px;">*** AGRADECEMOS A PREFERÊNCIA ***</p>
         ${companyPhone ? `<p style="font-size: 9px; margin-top: 2px;">Atendimento: ${companyPhone}</p>` : ''}
       </div>
       
       <script>
-        window.onload = function() {
+        setTimeout(function() {
           window.print();
-        }
+        }, 250);
       </script>
     </body>
     </html>
   `;
 
-  const printWindow = window.open('', '_blank', 'width=450,height=600');
-  if (printWindow) {
-    printWindow.document.write(htmlContent);
-    printWindow.document.close();
-    printWindow.focus();
-  } else {
-    alert('Pop-up bloqueado. Permita pop-ups para imprimir a nota.');
-  }
+  printWindow.document.open();
+  printWindow.document.write(htmlContent);
+  printWindow.document.close();
+  printWindow.focus();
 };

@@ -1,5 +1,5 @@
 import { supabase } from '@/integrations/supabase/client';
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { 
   User, Calendar, CheckCircle2, AlertCircle, HandCoins, DollarSign, Package, 
   Printer, Eye, Edit3, Trash2, FileText, Share2, Copy, 
@@ -11,9 +11,11 @@ import { formatCurrency } from '@/utils/currencyFormatter';
 import { format } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import { getWhatsAppWebLink, sendEvolutionText, formatWhatsAppNumber } from '@/services/whatsappService';
-import { parsePaymentMetadata, formatOrderPaymentBadgeDetails, getDueDateAlertInfo } from '@/utils/paymentHelper';
+import { parsePaymentMetadata, formatOrderPaymentBadgeDetails, getDueDateAlertInfo, outstandingOrderAmount } from '@/utils/paymentHelper';
 import { printOrderReceipt } from '@/services/pdfGenerator';
 import { printThermalReceipt } from '@/services/thermalPrinter';
+import { isPixGatewayActive } from '@/services/pixGatewayService';
+import { PixChargeModal } from '@/components/billing/PixChargeModal';
 import { useCompanySettings } from '@/contexts/CompanySettingsContext';
 import { CustomSelect, SelectOption } from '@/components/ui/CustomSelect';
 
@@ -77,6 +79,20 @@ const PedidoGridCardComponent: React.FC<PedidoGridCardProps> = ({
   const [showPrintOptions, setShowPrintOptions] = useState(false);
   const [isIssuingNfe, setIsIssuingNfe] = useState(false);
   const [issuedNfeResult, setIssuedNfeResult] = useState<{ nfeNumber: string; protocol: string; status: string } | null>(null);
+  const [showPixModal, setShowPixModal] = useState(false);
+  const [hasPixGateway, setHasPixGateway] = useState(false);
+
+  useEffect(() => {
+    let mounted = true;
+    isPixGatewayActive().then((active) => {
+      if (mounted) setHasPixGateway(active);
+    });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  const pixPendingAmount = useMemo(() => outstandingOrderAmount(order), [order]);
 
   const clientName = order.clients?.name || order.client?.name || 'Cliente Sem Nome';
   const companyName = order.clients?.company_name || order.client?.company_name;
@@ -599,13 +615,28 @@ const PedidoGridCardComponent: React.FC<PedidoGridCardProps> = ({
               </button>
             </div>
 
-            {/* Botão de Cobrar/WhatsApp Destacado */}
-            {paymentDetails.status !== 'in_agreement' && <button
-              onClick={(e) => onCobrarOrder(order)}
-              className="px-3 py-1.5 rounded-xl bg-purple-600/10 dark:bg-purple-500/20 text-purple-600 dark:text-purple-300 hover:bg-purple-600 dark:hover:bg-purple-500 hover:text-white border border-purple-500/30 text-xs font-bold transition-all flex items-center gap-1.5 shadow-sm whitespace-nowrap"
-            >
-              <Send className="h-3.5 w-3.5" /> Cobrar
-            </button>}
+            {/* Botão Balcão QR Pix + Botão Cobrar */}
+            <div className="flex items-center gap-1.5">
+              {hasPixGateway && pixPendingAmount > 0 && canSeeFinancials && (
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setShowPixModal(true);
+                  }}
+                  title="Gerar QR Code Pix para pagamento no balcão"
+                  className="px-2.5 py-1.5 rounded-xl bg-teal-600/10 dark:bg-teal-500/20 text-teal-600 dark:text-teal-300 hover:bg-teal-600 dark:hover:bg-teal-500 hover:text-white border border-teal-500/30 text-xs font-bold transition-all flex items-center gap-1.5 shadow-sm whitespace-nowrap"
+                >
+                  <QrCode className="h-3.5 w-3.5" /> QR Pix
+                </button>
+              )}
+
+              {paymentDetails.status !== 'in_agreement' && <button
+                onClick={(e) => onCobrarOrder(order)}
+                className="px-3 py-1.5 rounded-xl bg-purple-600/10 dark:bg-purple-500/20 text-purple-600 dark:text-purple-300 hover:bg-purple-600 dark:hover:bg-purple-500 hover:text-white border border-purple-500/30 text-xs font-bold transition-all flex items-center gap-1.5 shadow-sm whitespace-nowrap"
+              >
+                <Send className="h-3.5 w-3.5" /> Cobrar
+              </button>}
+            </div>
           </div>
         </div>
         </div>
@@ -809,6 +840,17 @@ const PedidoGridCardComponent: React.FC<PedidoGridCardProps> = ({
           onDeleteOrder={onDeleteOrder}
         />
       )}
+
+      <PixChargeModal
+        isOpen={showPixModal}
+        onClose={() => setShowPixModal(false)}
+        orderId={order.id}
+        clientId={order.client_id}
+        customerName={clientName}
+        customerPhone={clientPhone}
+        amount={pixPendingAmount}
+        description={`Pedido ${orderCode} - ${clientName}`}
+      />
     </>
   );
 };

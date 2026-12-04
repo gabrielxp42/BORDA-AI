@@ -76,7 +76,7 @@ export const PixChargeModal: React.FC<PixChargeModalProps> = ({
           clientId,
           amount,
           description,
-          expirationSeconds: 3600,
+          expirationSeconds: 604800,
         });
         if (!cancelled) {
           setCharge(res.charge);
@@ -240,6 +240,11 @@ export const PixChargeModal: React.FC<PixChargeModalProps> = ({
                     <Clock className="h-3.5 w-3.5 animate-pulse" />
                     Aguardando pagamento (verificação automática a cada 5s)
                   </div>
+                  {charge?.expires_at && (
+                    <span className="text-[11px] font-semibold text-zinc-400">
+                      Válido até {new Date(charge.expires_at).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}
+                    </span>
+                  )}
                 </div>
               )}
 

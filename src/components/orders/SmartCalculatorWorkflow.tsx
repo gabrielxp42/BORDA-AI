@@ -982,9 +982,12 @@ export const SmartCalculatorWorkflow: React.FC<SmartCalculatorWorkflowProps> = (
 
       // 5. DISPARO DA AUTOMAÇÃO WHATSAPP EM SEGUNDO PLANO (TASK DOCK)
       if ((whatsappNotifyReceipt || whatsappRequestRef || whatsappSendSummary || whatsappSendPix || whatsappSendAutoPix) && selectedClientId) {
+        const rawOrderTotal = Number(order?.total_amount ?? totalOrderAmount ?? calculation?.totalPrice ?? 0);
         const shouldSendTextAutomation = whatsappNotifyReceipt || whatsappRequestRef || whatsappSendSummary || (whatsappSendPix && !whatsappSendAutoPix);
-        const shouldSendAutoPix = pixGatewayReady && whatsappSendAutoPix && Number(calculation?.totalPrice || 0) > 0;
-        const autoPixAmount = Number(order?.total_amount ?? calculation?.totalPrice ?? 0);
+        const shouldSendAutoPix = pixGatewayReady && whatsappSendAutoPix && rawOrderTotal > 0 && paymentStatus !== 'paid';
+        const autoPixAmount = paymentStatus === 'half_paid'
+          ? Math.max(0, rawOrderTotal - (Number(depositAmount) > 0 ? Number(depositAmount) : rawOrderTotal / 2))
+          : rawOrderTotal;
         const autoPixOrderId = order?.id;
         const autoPixDesc = `Pedido ${order?.id ? `#${order.id.slice(0, 4)}` : ''} - ${matrixName || observations || 'Bordado'}`.trim();
 
@@ -1155,17 +1158,24 @@ export const SmartCalculatorWorkflow: React.FC<SmartCalculatorWorkflowProps> = (
       }
 
       const clientName = client.name || 'Cliente';
-      const formattedTotal = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(calculation.totalPrice);
+      const effectiveTotal = Number(totalOrderAmount || calculation.totalPrice || 0);
+      const shouldSendAutoPix = pixGatewayReady && whatsappSendAutoPix && effectiveTotal > 0;
+      const formattedTotal = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(effectiveTotal);
       const formattedUnit = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(calculation.unitPrice);
 
-      const message = `*Orçamento de Bordado - ${settings.systemName}* 🧵✨\n\n` +
+      let message = `*Orçamento de Bordado - ${settings.systemName}* 🧵✨\n\n` +
         `Olá, *${clientName}*! Seguem os detalhes do seu orçamento de produção:\n\n` +
         `📋 *Matriz/Descrição:* ${matrixName || 'Bordado Personalizado'}\n` +
         `🧵 *Pontos:* ${Number(stitchCount || 0).toLocaleString('pt-BR')} pts (${colorCount || 1} cores)\n` +
         `📦 *Quantidade:* ${quantity || 1} peças\n` +
         `💰 *Valor Unitário:* ${formattedUnit}\n` +
-        `💵 *VALOR TOTAL DO PEDIDO:* *${formattedTotal}*\n\n` +
-        `✨ Ficamos no aguardo da sua confirmação para iniciar a produção!`;
+        `💵 *VALOR TOTAL DO PEDIDO:* *${formattedTotal}*`;
+
+      if (whatsappSendPix && !whatsappSendAutoPix && settings.pixKey) {
+        message += `\n\n💳 *Chave PIX:* *${settings.pixKey}*`;
+      }
+
+      message += `\n\n✨ Ficamos no aguardo da sua confirmação para iniciar a produção!`;
 
       // 1. Adiciona a tarefa ao painel flutuante de TAREFAS EM SEGUNDO PLANO (TaskDock)
       const taskId = addTask({
@@ -1176,6 +1186,7 @@ export const SmartCalculatorWorkflow: React.FC<SmartCalculatorWorkflowProps> = (
         steps: [
           { id: 'prep', label: 'Gerando Orçamento', status: 'completed' },
           { id: 'send', label: 'Conectando Evolution API', status: 'loading' },
+          ...(shouldSendAutoPix ? [{ id: 'pix', label: 'Gerando Pix Sicredi', status: 'pending' as const }] : []),
           { id: 'done', label: 'Envio WhatsApp', status: 'pending' },
         ]
       });
@@ -1189,14 +1200,50 @@ export const SmartCalculatorWorkflow: React.FC<SmartCalculatorWorkflowProps> = (
 
         await sendEvolutionText(client.phone, message);
 
+        if (shouldSendAutoPix) {
+          updateStep(taskId, 'pix', 'loading');
+          updateTask(taskId, { progress: 80 });
+          try {
+            await sendAutoPixViaEvolution({
+              clientId: selectedClientId,
+              customerName: clientName,
+              phone: client.phone,
+              amount: effectiveTotal,
+              description: `Orçamento - ${matrixName || 'Bordado'} (${clientName})`,
+            });
+            updateStep(taskId, 'pix', 'completed');
+          } catch (pixErr: any) {
+            console.error('[AutoPix] Falha ao enviar Pix Sicredi:', pixErr);
+            updateStep(taskId, 'pix', 'error');
+            updateStep(taskId, 'done', 'completed');
+            updateTask(taskId, {
+              progress: 100,
+              status: 'error',
+              error: pixErr?.message || 'Falha ao enviar Pix Sicredi',
+            });
+            toast.error(
+              `Orçamento enviado, mas falhou ao enviar Pix Sicredi: ${pixErr?.message || 'erro desconhecido'}`,
+              { id: toastId }
+            );
+            return;
+          }
+        }
+
         updateStep(taskId, 'done', 'completed');
         updateTask(taskId, {
           progress: 100,
           status: 'completed',
-          description: `Enviado com sucesso para ${clientName}!`
+          description: shouldSendAutoPix
+            ? `Orçamento e Pix Automático enviados para ${clientName}!`
+            : `Enviado com sucesso para ${clientName}!`
         });
 
-        toast.success(`⚡ Orçamento enviado com sucesso para ${clientName}!`, { id: toastId });
+        toast.success(
+          shouldSendAutoPix
+            ? `⚡ Orçamento e Pix Automático (Sicredi) enviados para ${clientName}!`
+            : `⚡ Orçamento enviado com sucesso para ${clientName}!`,
+          { id: toastId }
+        );
       } catch (evoErr: any) {
         console.warn('Falha no envio direto via Evolution API, abrindo WhatsApp Web:', evoErr);
         
