@@ -1,16 +1,21 @@
 import React, { useState, useEffect } from 'react';
 import { useLocation } from 'react-router-dom';
-import { Settings, Save, CheckCircle2, Sliders, MessageSquare, RefreshCw } from 'lucide-react';
+import { Settings, Save, CheckCircle2, Sliders, MessageSquare, RefreshCw, QrCode } from 'lucide-react';
 import { PricingRule } from '@/types/borda';
 import { usePricing } from '@/contexts/PricingContext';
 import { WhatsAppConnectionCard } from '@/components/whatsapp/WhatsAppConnectionCard';
+import { PixGatewaySettingsCard } from '@/components/billing/PixGatewaySettingsCard';
 import { toast } from 'sonner';
 
 export const Configuracoes: React.FC = () => {
   const location = useLocation();
   const { rules: globalRules, saveAllRules } = usePricing();
-  const [activeTab, setActiveTab] = useState<'pricing' | 'whatsapp'>(
-    location.state?.activeTab === 'whatsapp' ? 'whatsapp' : 'pricing'
+  const [activeTab, setActiveTab] = useState<'pricing' | 'whatsapp' | 'pix'>(
+    location.state?.activeTab === 'whatsapp'
+      ? 'whatsapp'
+      : location.state?.activeTab === 'pix'
+        ? 'pix'
+        : 'pricing'
   );
   const [localRules, setLocalRules] = useState<PricingRule[]>([]);
   const [isSaving, setIsSaving] = useState(false);
@@ -80,6 +85,17 @@ export const Configuracoes: React.FC = () => {
         >
           <MessageSquare className="h-4 w-4" /> Conexão WhatsApp (QR Code)
         </button>
+
+        <button
+          onClick={() => setActiveTab('pix')}
+          className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs transition-all whitespace-nowrap cursor-pointer ${
+            activeTab === 'pix'
+              ? 'bg-teal-600/20 text-teal-300 border border-teal-500/30 shadow-lg shadow-teal-500/10'
+              : 'text-zinc-400 hover:text-white hover:bg-white/5'
+          }`}
+        >
+          <QrCode className="h-4 w-4" /> Pix Automático (Sicredi)
+        </button>
       </div>
 
       {/* Tab Contents */}
@@ -136,6 +152,10 @@ export const Configuracoes: React.FC = () => {
 
       {activeTab === 'whatsapp' && (
         <WhatsAppConnectionCard />
+      )}
+
+      {activeTab === 'pix' && (
+        <PixGatewaySettingsCard />
       )}
     </div>
   );

@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { X, Send, MessageCircle, ExternalLink, CheckCircle2, FileText } from 'lucide-react';
+import { X, Send, MessageCircle, ExternalLink, CheckCircle2, FileText, QrCode } from 'lucide-react';
+import { PixChargeModal } from '@/components/billing/PixChargeModal';
 import { format } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import { toast } from 'sonner';
@@ -37,6 +38,7 @@ export const WhatsAppBillingModal: React.FC<WhatsAppBillingModalProps> = ({ isOp
   const [isSending, setIsSending] = useState(false);
   const [sendSuccess, setSendSuccess] = useState(false);
   const [attachPDF, setAttachPDF] = useState(true);
+  const [isPixModalOpen, setIsPixModalOpen] = useState(false);
 
   useEffect(() => {
     if (isOpen && clientData) {
@@ -289,18 +291,28 @@ export const WhatsAppBillingModal: React.FC<WhatsAppBillingModalProps> = ({ isOp
         </div>
 
         {/* Footer */}
-        <div className="px-6 py-4 border-t border-white/10 bg-white/5 flex flex-col sm:flex-row items-center justify-between gap-3">
+        <div className="px-6 py-4 border-t border-white/10 bg-white/5 flex flex-wrap items-center justify-between gap-2">
           <button 
             onClick={handleOpenWebWhatsApp}
-            className="w-full sm:w-auto flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold text-zinc-300 hover:text-white bg-white/5 hover:bg-white/10 transition-all border border-white/10"
+            className="w-full sm:w-auto flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl text-xs font-bold text-zinc-300 hover:text-white bg-white/5 hover:bg-white/10 transition-all border border-white/10 cursor-pointer"
           >
-            <ExternalLink className="h-4 w-4 text-emerald-400" /> Abrir no Web WhatsApp
+            <ExternalLink className="h-4 w-4 text-emerald-400" /> Web WhatsApp
           </button>
+
+          {clientData && Number(clientData.totalAmount) > 0 && (
+            <button
+              type="button"
+              onClick={() => setIsPixModalOpen(true)}
+              className="w-full sm:w-auto flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl text-xs font-black text-teal-200 bg-teal-600/20 hover:bg-teal-600/30 border border-teal-500/30 transition-all cursor-pointer"
+            >
+              <QrCode className="h-4 w-4 text-teal-400" /> Gerar Pix Sicredi
+            </button>
+          )}
           
           <button 
             onClick={handleSendEvolution}
             disabled={isSending || sendSuccess}
-            className={`w-full sm:w-auto flex items-center justify-center gap-2 px-6 py-2.5 rounded-xl text-white text-xs font-black tracking-wider uppercase transition-all shadow-lg ${
+            className={`w-full sm:w-auto flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl text-white text-xs font-black tracking-wider uppercase transition-all shadow-lg ${
               sendSuccess 
                 ? 'bg-emerald-500 shadow-emerald-500/20' 
                 : 'bg-gradient-to-r from-emerald-600 to-teal-500 hover:brightness-110 shadow-emerald-500/20 active:scale-95'
@@ -319,6 +331,23 @@ export const WhatsAppBillingModal: React.FC<WhatsAppBillingModalProps> = ({ isOp
             )}
           </button>
         </div>
+
+        {clientData && (
+          <PixChargeModal
+            isOpen={isPixModalOpen}
+            onClose={() => setIsPixModalOpen(false)}
+            orderIds={(clientData.orders || []).map((o: any) => o.id).filter(Boolean)}
+            clientId={clientData.id}
+            customerName={clientData.name}
+            customerPhone={phoneNumber}
+            amount={Number(clientData.totalAmount)}
+            description={`Fechamento ${clientData.orderCount} pedido(s) - ${clientData.name}`}
+            onPaid={() => {
+              setIsPixModalOpen(false);
+              onClose();
+            }}
+          />
+        )}
 
       </div>
     </div>

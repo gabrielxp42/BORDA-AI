@@ -13,6 +13,7 @@ import { sendEvolutionText, sendEvolutionMedia, getWhatsAppWebLink, handleWhatsA
 import { useBackgroundTasks } from '@/hooks/useBackgroundTasks';
 import { useCompanySettings } from '@/contexts/CompanySettingsContext';
 import { generateOrderPDFBase64, generateClientStatementPDFBase64 } from '@/services/pdfGenerator';
+import { PixChargeModal } from '@/components/billing/PixChargeModal';
 
 const ToggleSwitch: React.FC<{ checked: boolean; onChange: (checked: boolean) => void }> = ({ checked, onChange }) => (
   <button
@@ -147,6 +148,7 @@ export const CollectionActionModal: React.FC<CollectionActionModalProps> = ({
   const [attachPDF, setAttachPDF] = useState<boolean>(true);
   const [messageDraft, setMessageDraft] = useState<string>('');
   const [isSending, setIsSending] = useState<boolean>(false);
+  const [isPixModalOpen, setIsPixModalOpen] = useState<boolean>(false);
 
   // Determina se a cobrança é de 1 PEDIDO ÚNICO ou VÁRIOS PEDIDOS (Extrato)
   const targetOrders = clientDebts ? clientDebts.orders : (order ? [order] : []);
@@ -560,26 +562,54 @@ export const CollectionActionModal: React.FC<CollectionActionModalProps> = ({
         </div>
 
         {/* Footer com Botões de Disparo */}
-        <div className="p-4 bg-slate-50 dark:bg-white/[0.02] border-t border-slate-200 dark:border-white/10 flex flex-col sm:flex-row items-center justify-between gap-3">
+        <div className="p-4 bg-slate-50 dark:bg-white/[0.02] border-t border-slate-200 dark:border-white/10 flex flex-wrap items-center justify-between gap-2">
           <button
             type="button"
             onClick={handleOpenWebWhatsApp}
-            className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-slate-200 dark:bg-white/5 hover:bg-slate-300 dark:hover:bg-white/10 text-slate-700 dark:text-zinc-300 text-xs font-bold transition-all flex items-center justify-center gap-2 cursor-pointer"
+            className="w-full sm:w-auto px-3.5 py-2.5 rounded-xl bg-slate-200 dark:bg-white/5 hover:bg-slate-300 dark:hover:bg-white/10 text-slate-700 dark:text-zinc-300 text-xs font-bold transition-all flex items-center justify-center gap-2 cursor-pointer"
           >
             <ExternalLink className="h-3.5 w-3.5" />
-            <span>Abrir no WhatsApp Web</span>
+            <span>WhatsApp Web</span>
           </button>
+
+          {calculatedTotalPending > 0 && (
+            <button
+              type="button"
+              onClick={() => setIsPixModalOpen(true)}
+              className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-teal-600/20 hover:bg-teal-600/30 border border-teal-500/40 text-teal-700 dark:text-teal-200 text-xs font-black transition-all flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <QrCode className="h-4 w-4 text-teal-500 dark:text-teal-400" />
+              <span>Gerar Pix Sicredi</span>
+            </button>
+          )}
 
           <button
             type="button"
             disabled={isSending}
             onClick={handleSendDirectAPI}
-            className="w-full sm:w-auto px-6 py-3 rounded-2xl bg-gradient-to-r from-purple-600 to-emerald-600 hover:brightness-110 text-white text-xs font-black shadow-xl shadow-purple-600/30 transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+            className="w-full sm:w-auto px-5 py-3 rounded-2xl bg-gradient-to-r from-purple-600 to-emerald-600 hover:brightness-110 text-white text-xs font-black shadow-xl shadow-purple-600/30 transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
           >
             <Send className="h-4 w-4" />
             <span>ENVIAR VIA EVOLUTION API (COM PDF)</span>
           </button>
         </div>
+
+        <PixChargeModal
+          isOpen={isPixModalOpen}
+          onClose={() => setIsPixModalOpen(false)}
+          orderId={singleOrder?.id}
+          orderIds={targetOrders.map((o) => o.id).filter(Boolean)}
+          clientId={clientDebts?.clientId || order?.client_id}
+          customerName={clientName}
+          customerPhone={editablePhone}
+          amount={calculatedTotalPending}
+          description={titleSubtitle + ' - ' + clientName}
+          onPaid={() => {
+            setIsPixModalOpen(false);
+            if (onMessageSent) onMessageSent();
+            onClose();
+          }}
+        />
       </div>
     </div>
   );

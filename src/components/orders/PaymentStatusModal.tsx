@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { X, DollarSign, Send, Save, RefreshCw, Check, MessageCircle, FileText, Calendar, Layers } from 'lucide-react';
+import { X, DollarSign, Send, Save, RefreshCw, Check, MessageCircle, FileText, Calendar, Layers, QrCode } from 'lucide-react';
+import { PixChargeModal } from '@/components/billing/PixChargeModal';
 import { supabase } from '@/integrations/supabase/client';
 import { useCompanySettings } from '@/contexts/CompanySettingsContext';
 import { toast } from 'sonner';
@@ -96,6 +97,7 @@ export const PaymentStatusModal: React.FC<PaymentStatusModalProps> = ({
   // pendente. Sem isso, receber com desconto virava "sinal 50%" e o pedido
   // continuava cobrando o resto — foi o que o usuário relatou.
   const [isDesconto, setIsDesconto] = useState(false);
+  const [isPixModalOpen, setIsPixModalOpen] = useState(false);
   const [paymentNote, setPaymentNote] = useState<string>('');
   const [scheduledDueDate, setScheduledDueDate] = useState<string>('');
   const [customPaidAt, setCustomPaidAt] = useState<string>(() => {
@@ -713,7 +715,7 @@ export const PaymentStatusModal: React.FC<PaymentStatusModalProps> = ({
           </div>
 
           {/* Barra de ação fixa: no celular o polegar precisa alcançar o Salvar */}
-          <div className="sticky bottom-0 z-20 -mx-5 px-5 sm:-mx-6 sm:px-6 pt-3 pb-[max(0.5rem,env(safe-area-inset-bottom))] mt-4 bg-[#0e0e17]/95 backdrop-blur-md border-t border-white/10 flex items-center justify-end gap-3">
+          <div className="sticky bottom-0 z-20 -mx-5 px-5 sm:-mx-6 sm:px-6 pt-3 pb-[max(0.5rem,env(safe-area-inset-bottom))] mt-4 bg-[#0e0e17]/95 backdrop-blur-md border-t border-white/10 flex flex-wrap items-center justify-end gap-2.5">
             <button
               type="button"
               onClick={onClose}
@@ -721,6 +723,16 @@ export const PaymentStatusModal: React.FC<PaymentStatusModalProps> = ({
             >
               Cancelar
             </button>
+            {!isTxMode && Number(customAmount || totalSumToPay) > 0 && (
+              <button
+                type="button"
+                onClick={() => setIsPixModalOpen(true)}
+                className="px-4 py-3 rounded-xl text-xs font-black bg-teal-600/20 hover:bg-teal-600/30 border border-teal-500/40 text-teal-200 transition-all flex items-center gap-1.5 cursor-pointer"
+              >
+                <QrCode className="h-4 w-4 text-teal-400" />
+                <span>Pix Automático</span>
+              </button>
+            )}
             <button
               type="button"
               disabled={isSaveDisabled}
@@ -731,6 +743,26 @@ export const PaymentStatusModal: React.FC<PaymentStatusModalProps> = ({
               <span>{isMultiple ? 'Confirmar Quitação em Lote' : 'Salvar Quitação'}</span>
             </button>
           </div>
+
+          <PixChargeModal
+            isOpen={isPixModalOpen}
+            onClose={() => setIsPixModalOpen(false)}
+            orderId={!isMultiple ? targetOrders[0]?.id : undefined}
+            orderIds={targetOrders.map((o) => o.id).filter(Boolean)}
+            customerName={targetClient?.name}
+            customerPhone={targetClient?.phone}
+            amount={Number(customAmount || totalSumToPay)}
+            description={
+              isMultiple
+                ? `Quitação ${targetOrders.length} pedidos (${targetClient?.name || 'Cliente'})`
+                : `Pedido #${targetOrders[0]?.order_number || targetOrders[0]?.id?.slice(0, 6)}`
+            }
+            onPaid={() => {
+              setIsPixModalOpen(false);
+              if (onStatusUpdated) onStatusUpdated();
+              onClose();
+            }}
+          />
 
         </motion.div>
       </div>
