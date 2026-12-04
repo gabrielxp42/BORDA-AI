@@ -1,9 +1,17 @@
 import React, { useState, useEffect } from 'react';
 import { parseLocalDate, toLocalDateInput } from '@/utils/dateHelper';
 import ReactDOM from 'react-dom';
-import { X, FileText, Printer, Send, Trash2, Calendar, User, Package, DollarSign, Layers, CheckCircle2, AlertCircle, Download, Plus, Edit2 } from 'lucide-react';
+import { X, FileText, Printer, Send, Trash2, Calendar, User, Package, DollarSign, Layers, CheckCircle2, AlertCircle, Download, Plus, Edit2, ShieldCheck, Copy, Landmark, Clock } from 'lucide-react';
 import { printOrderReceipt } from '@/services/pdfGenerator';
 import { sendEvolutionText, getWhatsAppWebLink, handleWhatsAppDispatchError } from '@/services/whatsappService';
+import { type PixChargeRecord } from '@/services/pixGatewayService';
+import {
+  fetchOrderPixCharges,
+  formatMaskDocument,
+  formatPixReceiptWhatsAppText,
+  printPixReceipt,
+  resolveBankNameFromE2E,
+} from '@/utils/pixReceiptHelper';
 import { useBackgroundTasks } from '@/hooks/useBackgroundTasks';
 import { supabase } from '@/integrations/supabase/client';
 import { useCompanySettings } from '@/contexts/CompanySettingsContext';
@@ -59,10 +67,15 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
   const [isSavingQuickEdit, setIsSavingQuickEdit] = useState(false);
   const [showPrintOptions, setShowPrintOptions] = useState(false);
   const [fetchedItems, setFetchedItems] = useState<any[]>([]);
+  const [pixCharges, setPixCharges] = useState<PixChargeRecord[]>([]);
+  const [sendingReceiptTxid, setSendingReceiptTxid] = useState<string | null>(null);
 
-  // Carrega itens 100% atualizados e completos direto do banco
+  // Carrega itens 100% atualizados e comprovantes Pix confirmados direto do banco
   useEffect(() => {
-    if (!isOpen || !order?.id) return;
+    if (!isOpen || !order?.id) {
+      setPixCharges([]);
+      return;
+    }
 
     const loadOrderItems = async () => {
       try {
@@ -86,10 +99,17 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
       }
     };
 
+    const loadPixReceipts = async () => {
+      const paidList = await fetchOrderPixCharges(order.id);
+      setPixCharges(paidList);
+    };
+
     loadOrderItems();
+    loadPixReceipts();
 
     const handleOrdersChanged = () => {
       loadOrderItems();
+      loadPixReceipts();
     };
     window.addEventListener('borda_orders_changed', handleOrdersChanged);
     return () => window.removeEventListener('borda_orders_changed', handleOrdersChanged);
@@ -432,11 +452,15 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setIsPaymentModalOpen(true)}
-                    className="px-2.5 py-1 rounded-xl text-[11px] font-black bg-emerald-600 hover:bg-emerald-500 text-white shadow-md transition-all flex items-center gap-1 cursor-pointer active:scale-95 ml-1"
-                    title="Registrar baixa de pagamento"
+                    className={`px-2.5 py-1 rounded-xl text-[11px] font-black transition-all flex items-center gap-1 cursor-pointer active:scale-95 ml-1 ${
+                      order.payment_status === 'paid'
+                        ? 'bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/30'
+                        : 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-md'
+                    }`}
+                    title={order.payment_status === 'paid' ? 'Editar pagamento / ver opções' : 'Registrar baixa de pagamento'}
                   >
                     <DollarSign className="h-3.5 w-3.5" />
-                    <span>Dar Baixa</span>
+                    <span>{order.payment_status === 'paid' ? 'Editar Pagamento' : 'Dar Baixa'}</span>
                   </button>
                 </div>
                 <p className="text-[11px] text-slate-500 dark:text-zinc-400">
@@ -797,7 +821,36 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
               </div>
 
               {/* Financial Metadata Details (Apenas para Financeiro / Chefe) */}
-              {canSeeFinancials && (order.payment_status === 'half_paid' || order.payment_status === 'paid' || (metadata?.depositAmount || 0) > 0) && (
+              {canSeeFinancials && (order.payment_status === 'half_paid' || order.payment_status === 'paid' || (metadata?.depositAmount || 0) > 0 || pixCharges.length > 0) && (() => {
+                const latestPaidPix = pixCharges[0] || null;
+                const exactPaidIso = metadata?.paidAt || latestPaidPix?.paid_at || order.updated_at || order.created_at;
+                const exactRegisteredIso = metadata?.registeredAt || latestPaidPix?.settled_at || null;
+                const effectiveOperator = metadata?.paidByOperator || (latestPaidPix ? 'Pix Automático Sicredi' : undefined);
+                const receiptCtx = {
+                  orderCode: `#${order.order_number || order.id.slice(0, 6)}`,
+                  clientName: order.clients?.name || order.client?.name || 'Cliente',
+                  clientPhone: order.clients?.phone || order.client?.phone || null,
+                  companyName: settings.systemName || 'GUAÇU BORDADOS',
+                  companyDocument: settings.document || null,
+                  companyPhone: settings.phone || null,
+                  companyAddress: settings.address || null,
+                };
+
+                const existingHistory = Array.isArray(metadata?.history) ? metadata.history : [];
+                const mergedHistory = [
+                  ...existingHistory,
+                  ...pixCharges
+                    .filter((px) => !existingHistory.some((h: any) => typeof h?.note === 'string' && h.note.includes(px.txid)))
+                    .map((px) => ({
+                      status: order.payment_status === 'half_paid' ? 'half_paid' : 'paid',
+                      amount: Number(px.amount || 0),
+                      method: 'pix',
+                      note: `Pix Automático Sicredi (${px.txid})`,
+                      timestamp: px.paid_at || px.created_at,
+                    })),
+                ];
+
+                return (
                 <div className="p-4 rounded-2xl bg-slate-50 dark:bg-white/5 border border-slate-200 dark:border-white/10 space-y-3 text-xs">
                   {order.payment_status === 'half_paid' && (
                     <div className="space-y-2">
@@ -820,40 +873,172 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                     <div className="flex justify-between items-center text-slate-600 dark:text-zinc-400">
                       <span>Pago integralmente em:</span>
                       <strong className="text-emerald-500 dark:text-emerald-400">
-                        {metadata?.paidAt 
-                          ? format(new Date(metadata.paidAt), "dd/MM/yyyy 'às' HH:mm", { locale: ptBR })
-                          : format(new Date(order.updated_at || order.created_at), "dd/MM/yyyy 'às' HH:mm", { locale: ptBR })
-                        }
+                        {metadata?.paidAt || latestPaidPix?.paid_at
+                          ? format(new Date(exactPaidIso), "dd/MM/yyyy 'às' HH:mm:ss", { locale: ptBR })
+                          : format(new Date(exactPaidIso), "dd/MM/yyyy 'às' HH:mm", { locale: ptBR })}
                       </strong>
                     </div>
                   )}
 
-                  {/* Quando a baixa foi dada no sistema e por quem — o cliente pode
-                      ter pago na sexta e a baixa só ter saído na segunda. */}
-                  {metadata?.registeredAt && (
+                  {exactRegisteredIso && (
                     <div className="flex justify-between items-center text-slate-600 dark:text-zinc-400">
                       <span>Baixa registrada em:</span>
                       <strong className="text-slate-900 dark:text-zinc-200">
-                        {format(new Date(metadata.registeredAt), "dd/MM/yyyy 'às' HH:mm", { locale: ptBR })}
+                        {format(new Date(exactRegisteredIso), "dd/MM/yyyy 'às' HH:mm:ss", { locale: ptBR })}
                       </strong>
                     </div>
                   )}
 
-                  {metadata?.paidByOperator && (
+                  {effectiveOperator && (
                     <div className="flex justify-between items-center text-slate-600 dark:text-zinc-400">
                       <span>Registrado por:</span>
-                      <strong className="text-slate-900 dark:text-zinc-200">{metadata.paidByOperator}</strong>
+                      <strong className="text-slate-900 dark:text-zinc-200">{effectiveOperator}</strong>
+                    </div>
+                  )}
+
+                  {/* Comprovantes Oficiais Pix Sicredi / Bacen */}
+                  {pixCharges.length > 0 && (
+                    <div className="pt-2 border-t border-emerald-500/20 space-y-2.5">
+                      {pixCharges.map((px) => {
+                        const bankName = resolveBankNameFromE2E(px.e2eid);
+                        const maskedDoc = formatMaskDocument(px.payer_document);
+                        const payerLine = [px.payer_name, maskedDoc].filter(Boolean).join(' • ');
+                        const paidAtDate = px.paid_at || px.created_at;
+
+                        return (
+                          <div
+                            key={px.id}
+                            className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 space-y-2"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="inline-flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider text-emerald-400">
+                                <ShieldCheck className="h-3.5 w-3.5" />
+                                Pix Sicredi Verificado • Banco Central
+                              </span>
+                              <span className="text-xs font-black text-emerald-300">
+                                {formatCurrency(Number(px.amount || 0), canSeeFinancials)}
+                              </span>
+                            </div>
+
+                            <div className="space-y-1 text-[11px]">
+                              <div className="flex items-center justify-between gap-2 text-zinc-300">
+                                <span className="text-zinc-400 flex items-center gap-1">
+                                  <Clock className="h-3 w-3 text-emerald-400" /> Pago em:
+                                </span>
+                                <span className="font-bold text-white">
+                                  {format(new Date(paidAtDate), "dd/MM/yyyy 'às' HH:mm:ss", { locale: ptBR })}
+                                </span>
+                              </div>
+
+                              {bankName && (
+                                <div className="flex items-center justify-between gap-2 text-zinc-300">
+                                  <span className="text-zinc-400 flex items-center gap-1">
+                                    <Landmark className="h-3 w-3 text-emerald-400" /> Banco pagador:
+                                  </span>
+                                  <span className="font-bold text-white">{bankName}</span>
+                                </div>
+                              )}
+
+                              {payerLine && (
+                                <div className="flex items-center justify-between gap-2 text-zinc-300">
+                                  <span className="text-zinc-400">Pagador:</span>
+                                  <span className="font-semibold text-white text-right">{payerLine}</span>
+                                </div>
+                              )}
+
+                              {px.e2eid && (
+                                <div className="flex items-center justify-between gap-2 text-zinc-300 pt-0.5">
+                                  <span className="text-zinc-400 shrink-0">ID Bacen (E2E):</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      navigator.clipboard.writeText(px.e2eid || '');
+                                      toast.success('Código E2E copiado!');
+                                    }}
+                                    title="Copiar código E2E do Banco Central"
+                                    className="font-mono text-[10px] text-emerald-200 hover:text-white flex items-center gap-1 truncate cursor-pointer"
+                                  >
+                                    <span className="truncate max-w-[220px]">{px.e2eid}</span>
+                                    <Copy className="h-3 w-3 shrink-0" />
+                                  </button>
+                                </div>
+                              )}
+
+                              {px.txid && (
+                                <div className="flex items-center justify-between gap-2 text-zinc-400">
+                                  <span>TXID Sicredi:</span>
+                                  <span className="font-mono text-[10px] text-zinc-300">{px.txid}</span>
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="pt-1.5 border-t border-emerald-500/20 flex flex-wrap gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  navigator.clipboard.writeText(formatPixReceiptWhatsAppText(px, receiptCtx));
+                                  toast.success('Comprovante Pix copiado!');
+                                }}
+                                className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-[10px] font-bold text-white flex items-center gap-1 cursor-pointer transition-colors"
+                              >
+                                <Copy className="h-3 w-3 text-emerald-400" />
+                                Copiar Comprovante
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  printPixReceipt(px, receiptCtx);
+                                  toast.success('Preparando comprovante para impressão / PDF...');
+                                }}
+                                className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-[10px] font-bold text-white flex items-center gap-1 cursor-pointer transition-colors"
+                              >
+                                <Printer className="h-3 w-3 text-purple-300" />
+                                Imprimir / PDF
+                              </button>
+
+                              {receiptCtx.clientPhone && (
+                                <button
+                                  type="button"
+                                  disabled={sendingReceiptTxid === px.txid}
+                                  onClick={async () => {
+                                    if (!receiptCtx.clientPhone) return;
+                                    setSendingReceiptTxid(px.txid);
+                                    const toastId = toast.loading(`Enviando comprovante Pix para ${receiptCtx.clientName}...`);
+                                    try {
+                                      await sendEvolutionText(
+                                        receiptCtx.clientPhone,
+                                        formatPixReceiptWhatsAppText(px, receiptCtx)
+                                      );
+                                      toast.success('Comprovante Pix enviado no WhatsApp!', { id: toastId });
+                                    } catch (err: any) {
+                                      toast.error(err?.message || 'Falha ao enviar comprovante no WhatsApp.', { id: toastId });
+                                    } finally {
+                                      setSendingReceiptTxid(null);
+                                    }
+                                  }}
+                                  className="px-2.5 py-1.5 rounded-lg bg-emerald-600/80 hover:bg-emerald-600 text-[10px] font-bold text-white flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-50"
+                                >
+                                  <Send className="h-3 w-3" />
+                                  {sendingReceiptTxid === px.txid ? 'Enviando...' : 'Enviar no WhatsApp'}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
 
                   {/* History timeline */}
-                  {metadata?.history && metadata.history.length > 0 && (
+                  {mergedHistory.length > 0 && (
                     <div className="pt-2 border-t border-slate-200 dark:border-white/5 space-y-1.5">
                       <p className="text-[10px] font-black uppercase text-slate-400 dark:text-zinc-500">Histórico de Transações</p>
-                      {metadata.history.map((h: any, i: number) => (
+                      {mergedHistory.map((h: any, i: number) => (
                         <div key={i} className="flex justify-between items-center text-[10px] text-slate-500">
                           <span>
                             {h.status === 'half_paid' ? 'Sinal' : h.status === 'paid' ? 'Quitação' : 'Pendente'} ({paymentLabels[h.method] || String(h.method).toUpperCase()})
+                            {typeof h?.note === 'string' && h.note.toLowerCase().includes('sicredi') ? ' • Sicredi' : ''}
                           </span>
                           <span>
                             {formatCurrency(h.amount, canSeeFinancials)} - {format(new Date(h.timestamp), "dd/MM/yy HH:mm")}
@@ -863,7 +1048,8 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                     </div>
                   )}
                 </div>
-              )}
+                );
+              })()}
             </div>
 
             {/* Observações */}
