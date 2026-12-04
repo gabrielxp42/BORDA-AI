@@ -178,6 +178,26 @@ export const DEFAULT_TEMPLATES: WhatsAppTemplate[] = [
     enabled: true,
     templateText: '*{nome_oficina}* — Confirmamos o recebimento do seu pagamento via Pix! ✅\n\n👤 *Cliente:* {nome_cliente}\n📋 *Referência:* Pedido *#{numero_pedido}*\n💵 *Valor:* *{valor_total}*\n💳 *Forma:* PIX Automático (Sicredi)\n\nAgradecemos a preferência! Qualquer dúvida, estamos à disposição.',
     availableTags: ['{nome_oficina}', '{nome_cliente}', '{numero_pedido}', '{valor_total}']
+  },
+  {
+    id: 'tpl_gabi_parcela_atrasada',
+    title: '⚠️ Gabi Secretária — Cobrança Gentil de Parcela em Atraso',
+    category: 'cobranca',
+    description: 'Mensagem automática enviada pela Gabi ao cliente quando uma parcela de acordo ou pagamento está vencida',
+    triggerEvent: 'cobranca_pix',
+    enabled: true,
+    templateText: 'Olá *{nome_cliente}*! Aqui é a *Gabi*, assistente virtual da *{nome_oficina}* 🤖\n\nConsta em nosso sistema uma parcela em aberto no valor de *{valor_total}* (vencimento *{previsao_entrega}*).\n\nSe já realizou o pagamento, por favor desconsidere ou nos envie o comprovante. Caso precise regularizar ou renegociar, estamos à disposição! 🙏',
+    availableTags: ['{nome_cliente}', '{nome_oficina}', '{valor_total}', '{previsao_entrega}', '{chave_pix}']
+  },
+  {
+    id: 'tpl_gabi_alerta_pagamento_chefe',
+    title: '💰 Gabi Executiva — Aviso de Pagamento Recebido ao Patrão',
+    category: 'equipe',
+    description: 'Alerta imediato enviado pela Gabi ao WhatsApp do Patrão ou Grupo quando um pagamento é confirmado (Pix automático ou baixa manual)',
+    triggerEvent: 'alerta_operador',
+    enabled: true,
+    templateText: '💰 *PAGAMENTO RECEBIDO — Gabi ({nome_oficina})*\n\n👤 *Cliente:* {nome_cliente}\n📌 *Referência:* Pedido *#{numero_pedido}*\n💵 *Valor recebido:* *{valor_total}*\n\nBaixa já registrada no caixa! 🚀',
+    availableTags: ['{nome_oficina}', '{nome_cliente}', '{numero_pedido}', '{valor_total}']
   }
 ];
 

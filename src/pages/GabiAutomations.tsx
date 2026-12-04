@@ -2,8 +2,9 @@ import React, { useState } from 'react';
 import {
   Sparkles, MessageSquare, Zap, Smartphone, Save, RotateCcw,
   Check, Play, Copy, RefreshCw, Send, Tag, Layers, HelpCircle,
-  FileText, ShieldCheck, CheckCircle2, ChevronRight, Lock
+  FileText, ShieldCheck, CheckCircle2, ChevronRight, Lock, Crown
 } from 'lucide-react';
+import { GabiExecutiveConfigModal } from '@/components/gabi/GabiExecutiveConfigModal';
 import { useCompanySettings } from '@/contexts/CompanySettingsContext';
 import {
   WhatsAppTemplate, EMBROIDERY_VARIABLES, getStoredTemplates, fetchCloudTemplates,
@@ -31,6 +32,7 @@ export const GabiAutomations: React.FC = () => {
   // Test state
   const [testPhone, setTestPhone] = useState<string>(settings.phone || '');
   const [isSendingTest, setIsSendingTest] = useState<boolean>(false);
+  const [executiveModalOpen, setExecutiveModalOpen] = useState<boolean>(false);
 
   const selectedTemplate = templates.find(t => t.id === selectedTemplateId) || templates[0];
 
@@ -184,7 +186,14 @@ export const GabiAutomations: React.FC = () => {
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={() => setExecutiveModalOpen(true)}
+            className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-amber-500/20 to-purple-600/25 hover:from-amber-500/30 hover:to-purple-600/35 text-amber-200 text-xs font-black uppercase tracking-wider transition-all flex items-center gap-2 border border-amber-400/40 shadow-lg shadow-purple-950/20 cursor-pointer"
+          >
+            <Crown className="h-4 w-4 text-amber-300" /> Gabi Executiva
+          </button>
           <button
             type="button"
             onClick={handleResetDefaults}
@@ -533,6 +542,11 @@ export const GabiAutomations: React.FC = () => {
           </div>
         </div>
       )}
+
+      <GabiExecutiveConfigModal
+        isOpen={executiveModalOpen}
+        onClose={() => setExecutiveModalOpen(false)}
+      />
     </div>
   );
 };

@@ -314,6 +314,27 @@ export const PaymentStatusModal: React.FC<PaymentStatusModalProps> = ({
           }
         }
 
+        // Alerta Executivo Gabi ao Patrão/Grupo (não-bloqueante)
+        if (settings.ownerPhone && paidVal > 0) {
+          const methodText = formatPaymentMethodName(selectedMethod) || 'N/A';
+          const desc = txTarget.description || 'Parcela / Lançamento';
+          const statusLine = isPartial
+            ? `🟡 *SINAL / PARCIAL* (Restam R$ ${remainingVal.toFixed(2)})`
+            : valorDesconto > 0
+            ? `✅ *QUITADO* (Desconto R$ ${valorDesconto.toFixed(2)})`
+            : `✅ *QUITADO 100%*`;
+          const ownerMsg =
+            `💰 *PAGAMENTO RECEBIDO — Gabi (${settings.systemName || 'BORDA AI'})*\n\n` +
+            `👤 *Cliente:* ${targetClient?.name || 'Cliente'}\n` +
+            `📌 *Referência:* ${desc}\n` +
+            `💵 *Valor:* *R$ ${paidVal.toFixed(2)}*\n` +
+            `💳 *Forma:* ${methodText}\n` +
+            `${statusLine}\n` +
+            `🧑‍💻 *Operador:* ${operatorName || 'Sistema'}\n` +
+            `⏰ *Data:* ${format(new Date(exactPaidAt), "dd/MM/yyyy 'às' HH:mm")}`;
+          sendEvolutionText(settings.ownerPhone, ownerMsg).catch(() => {});
+        }
+
         window.dispatchEvent(new CustomEvent('borda_orders_changed'));
         if (onStatusUpdated) onStatusUpdated();
         onClose();
@@ -442,6 +463,29 @@ export const PaymentStatusModal: React.FC<PaymentStatusModalProps> = ({
           console.warn('Erro ao notificar via WhatsApp:', e);
           toast.info("WhatsApp Evolution API indisponível.", { id: toastId });
         }
+      }
+
+      // 4. Alerta Executivo Gabi ao Patrão/Grupo (não-bloqueante)
+      if (settings.ownerPhone && effectiveStatus !== 'pending' && paidVal > 0) {
+        const methodText = formatPaymentMethodName(selectedMethod) || 'N/A';
+        const refSummary = isMultiple
+          ? `${targetOrders.length} encomendas (#${targetOrders.map(o => o.order_number || o.id.slice(0, 4)).join(', ')})`
+          : `Pedido #${targetOrders[0]?.order_number || targetOrders[0]?.id.slice(0, 4)}`;
+        const statusLine = isPartial
+          ? `🟡 *ENTRADA / SINAL* (Restam R$ ${Math.max(0, expectedValue - paidVal).toFixed(2)})`
+          : valorDesconto > 0
+          ? `✅ *QUITADO* (Desconto R$ ${valorDesconto.toFixed(2)})`
+          : `✅ *QUITADO 100%*`;
+        const ownerMsg =
+          `💰 *PAGAMENTO RECEBIDO — Gabi (${settings.systemName || 'BORDA AI'})*\n\n` +
+          `👤 *Cliente:* ${targetClient?.name || 'Cliente'}\n` +
+          `📌 *Referência:* ${refSummary}\n` +
+          `💵 *Valor:* *R$ ${paidVal.toFixed(2)}*\n` +
+          `💳 *Forma:* ${methodText}\n` +
+          `${statusLine}\n` +
+          `🧑‍💻 *Operador:* ${operatorName || 'Sistema'}\n` +
+          `⏰ *Data:* ${format(new Date(exactPaidAt), "dd/MM/yyyy 'às' HH:mm")}`;
+        sendEvolutionText(settings.ownerPhone, ownerMsg).catch(() => {});
       }
 
       window.dispatchEvent(new CustomEvent('borda_orders_changed'));

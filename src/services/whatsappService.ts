@@ -35,14 +35,32 @@ export interface EvolutionProxyResponse {
  * Sanitiza número de telefone adicionando obrigatoriamente o DDI 55 do Brasil se necessário
  */
 export function formatWhatsAppNumber(phone: string): string {
-  let digitsOnly = (phone || '').replace(/\D/g, '');
+  const raw = (phone || '').trim();
+  if (!raw) return '';
+
+  // Preserva IDs de grupo (@g.us) ou JIDs completos (@s.whatsapp.net)
+  if (raw.includes('@g.us') || raw.includes('@s.whatsapp.net')) {
+    return raw;
+  }
+
+  // Formato legado de grupo (ex: 5519999999999-1600000000)
+  if (/^\d{10,}-\d{6,}$/.test(raw)) {
+    return `${raw}@g.us`;
+  }
+
+  let digitsOnly = raw.replace(/\D/g, '');
   if (!digitsOnly) return '';
+
+  // IDs modernos de grupo do WhatsApp sem @g.us (15+ dígitos começando em 120363)
+  if (digitsOnly.length >= 15 && digitsOnly.startsWith('120363')) {
+    return `${digitsOnly}@g.us`;
+  }
 
   if (digitsOnly.startsWith('0') && digitsOnly.length > 10) {
     digitsOnly = digitsOnly.slice(1);
   }
 
-  // Se tiver 10 ou 11 dígitos (ex: 21995560196), adiciona o DDI 55 do Brasil
+  // Se tiver 10 ou 11 dígitos (ex: 19992191000), adiciona o DDI 55 do Brasil
   if (digitsOnly.length === 10 || digitsOnly.length === 11) {
     return `55${digitsOnly}`;
   }

@@ -5,8 +5,9 @@ import {
   Sparkles, Brain, AlertTriangle, Clock, Users, Send,
   ChevronRight, CheckCircle2, Zap, Activity, Gauge,
   AlertCircle, Package, MessageCircle, RefreshCw, Wrench,
-  ShieldAlert, Timer, Eye
+  ShieldAlert, Timer, Eye, Crown
 } from 'lucide-react';
+import { GabiExecutiveConfigModal } from './GabiExecutiveConfigModal';
 import { supabase } from '@/integrations/supabase/client';
 import { useCompanySettings } from '@/contexts/CompanySettingsContext';
 import { useProfile } from '@/contexts/ProfileContext';
@@ -59,6 +60,7 @@ export const GabiHeroWidget: React.FC = () => {
   const [prodCount, setProdCount] = useState(0);
   const [refreshKey, setRefreshKey] = useState(0);
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set());
+  const [executiveModalOpen, setExecutiveModalOpen] = useState(false);
 
   const toggleGroup = (id: string) => {
     setExpandedGroups(prev => {
@@ -503,15 +505,26 @@ export const GabiHeroWidget: React.FC = () => {
           </div>
 
           {isChefe && (
-            <button
-              type="button"
-              onClick={handleGenerateWeeklyReport}
-              className="px-3 py-1.5 rounded-xl bg-purple-500/20 hover:bg-purple-500/30 text-purple-300 border border-purple-500/30 text-xs font-bold flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer whitespace-nowrap"
-              title="Gerar e copiar Relatório Financeiro Semanal"
-            >
-              <Activity className="h-3.5 w-3.5" />
-              <span>Relatório Semanal</span>
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setExecutiveModalOpen(true)}
+                className="px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-400/40 text-xs font-bold flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer whitespace-nowrap"
+                title="Configurar Gabi Executiva (Patrão / Grupo, Automações e Relatórios)"
+              >
+                <Crown className="h-3.5 w-3.5 text-amber-300" />
+                <span>Gabi Executiva</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleGenerateWeeklyReport}
+                className="px-3 py-1.5 rounded-xl bg-purple-500/20 hover:bg-purple-500/30 text-purple-300 border border-purple-500/30 text-xs font-bold flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer whitespace-nowrap hidden sm:flex"
+                title="Gerar e copiar Relatório Financeiro Semanal"
+              >
+                <Activity className="h-3.5 w-3.5" />
+                <span>Relatório Semanal</span>
+              </button>
+            </div>
           )}
 
           <button
@@ -685,6 +698,11 @@ export const GabiHeroWidget: React.FC = () => {
           50% { opacity: 0.7; transform: scale(1.05); }
         }
       `}</style>
+
+      <GabiExecutiveConfigModal
+        isOpen={executiveModalOpen}
+        onClose={() => setExecutiveModalOpen(false)}
+      />
     </div>
   );
 };

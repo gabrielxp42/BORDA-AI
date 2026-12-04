@@ -517,6 +517,7 @@ export async function settleBordaCharge(input: SettleBordaInput): Promise<Settle
       isInstallment: isInstallmentFlow && orderIds.length === 0,
       remainingAmount,
       payerName: input.payerName,
+      e2eid,
     });
   }
 

@@ -1,8 +1,25 @@
 {
+  "$schema": "https://openapi.vercel.sh/vercel.json",
   "rewrites": [
     {
       "source": "/((?!api/).*)",
       "destination": "/index.html"
     }
-  ]
+  ],
+  "functions": {
+    "api/schedules/gabi-daily.ts": {
+      "experimentalTriggers": [
+        {
+          "type": "schedule/v1beta"
+        }
+      ]
+    }
+  },
+  "schedules": {
+    "gabi-daily": {
+      "schedule": "30 8 * * *",
+      "timezone": "America/Sao_Paulo",
+      "function": "api/schedules/gabi-daily"
+    }
+  }
 }
