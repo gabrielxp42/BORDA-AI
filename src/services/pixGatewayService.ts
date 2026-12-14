@@ -107,7 +107,12 @@ export async function savePixConfig(payload: {
   });
 }
 
-export async function testPixConnection(): Promise<{ ok: boolean; message: string; webhookConfiguredUrl?: string | null }> {
+export async function testPixConnection(): Promise<{
+  ok: boolean;
+  message: string;
+  webhookConfiguredUrl?: string | null;
+  webhookMatchesDirect?: boolean;
+}> {
   return apiRequest('/api/pix/config', {
     method: 'POST',
     body: JSON.stringify({ action: 'test' }),
@@ -143,15 +148,37 @@ export async function getPixChargeStatus(txid: string): Promise<{ charge: PixCha
   });
 }
 
-export async function reconcilePixCharges(hoursBack = 24): Promise<{
+export interface ReconcilePixResponse {
   ok: boolean;
+  hoursBack?: number;
   checkedReceivedCount: number;
+  checkedOpenChargesCount?: number;
   settledCount: number;
+  reconciledAlreadyPaidCount?: number;
   settledTxids: string[];
-}> {
+  reconciledAlreadyPaidTxids?: string[];
+  webhookHealth?: Array<{
+    pixKey: string | null;
+    liveWebhookUrlMasked: string | null;
+    expectedWebhookUrlMasked: string;
+    matched: boolean;
+    healed: boolean;
+    error?: string;
+  }>;
+  errors?: string[];
+}
+
+export async function reconcilePixCharges(
+  hoursBack = 48,
+  options?: { autoHealWebhook?: boolean; verifyOpenCharges?: boolean }
+): Promise<ReconcilePixResponse> {
   return apiRequest('/api/pix/reconcile', {
     method: 'POST',
-    body: JSON.stringify({ hoursBack }),
+    body: JSON.stringify({
+      hoursBack,
+      ...(options?.autoHealWebhook !== undefined ? { autoHealWebhook: options.autoHealWebhook } : {}),
+      ...(options?.verifyOpenCharges !== undefined ? { verifyOpenCharges: options.verifyOpenCharges } : {}),
+    }),
   });
 }
 

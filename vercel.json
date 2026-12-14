@@ -13,6 +13,13 @@
           "type": "schedule/v1beta"
         }
       ]
+    },
+    "api/schedules/pix-reconcile.ts": {
+      "experimentalTriggers": [
+        {
+          "type": "schedule/v1beta"
+        }
+      ]
     }
   },
   "schedules": {
@@ -20,6 +27,11 @@
       "schedule": "30 8 * * *",
       "timezone": "America/Sao_Paulo",
       "function": "api/schedules/gabi-daily"
+    },
+    "pix-reconcile": {
+      "schedule": "*/15 * * * *",
+      "timezone": "America/Sao_Paulo",
+      "function": "api/schedules/pix-reconcile"
     }
   }
 }

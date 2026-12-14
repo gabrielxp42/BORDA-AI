@@ -59,8 +59,13 @@ export function handleApiError(res: VercelResponse, err: unknown): void {
 
 export function readJsonBody<T = Record<string, unknown>>(req: VercelRequest): T {
   if (!req.body) return {} as T;
+  if (Buffer.isBuffer(req.body)) {
+    const raw = req.body.toString('utf8').trim();
+    return raw ? (JSON.parse(raw) as T) : ({} as T);
+  }
   if (typeof req.body === 'string') {
-    return JSON.parse(req.body) as T;
+    const raw = req.body.trim();
+    return raw ? (JSON.parse(raw) as T) : ({} as T);
   }
   return req.body as T;
 }

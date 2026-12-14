@@ -62,7 +62,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       if (error) throw new HttpError(500, error.message);
       if (!charge) throw new HttpError(404, 'Cobranca Pix nao encontrada.');
 
-      if (charge.status === 'ATIVA') {
+      if (charge.status === 'ATIVA' || !charge.settled_at) {
         const gateway = await getBordaGateway(user.id);
         const live = await getSicrediCharge(gateway, charge.txid);
         if (live.paid) {

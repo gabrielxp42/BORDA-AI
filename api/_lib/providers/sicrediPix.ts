@@ -220,26 +220,52 @@ async function getAccessToken(gateway?: Pick<PaymentGatewayRow, 'id' | 'environm
   };
 }
 
+export function maskWebhookUrlSecret(url: string | null | undefined): string | null {
+  if (!url) return null;
+  return url.replace(/(secret=)[^&]+/gi, '$1***');
+}
+
+export async function getSicrediWebhook(
+  gateway: Pick<PaymentGatewayRow, 'id' | 'environment' | 'secrets_encrypted' | 'pix_key'> | null
+): Promise<{ configured: boolean; webhookUrl: string | null; status: number }> {
+  const pixKey = gateway?.pix_key?.trim();
+  if (!pixKey) {
+    return { configured: false, webhookUrl: null, status: 0 };
+  }
+
+  const { accessToken, host, certPem, keyPem, caPem } = await getAccessToken(gateway);
+  const whResp = await mTLSRequest({
+    host,
+    path: `/api/v2/webhook/${encodeURIComponent(pixKey)}`,
+    method: 'GET',
+    certPem,
+    keyPem,
+    caPem,
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+
+  if (whResp.status === 200 && typeof whResp.data === 'object' && whResp.data !== null) {
+    const url = (whResp.data as Record<string, unknown>).webhookUrl;
+    const webhookUrl = typeof url === 'string' && url.trim() ? url.trim() : null;
+    return { configured: Boolean(webhookUrl), webhookUrl, status: whResp.status };
+  }
+
+  if (whResp.status === 404) {
+    return { configured: false, webhookUrl: null, status: 404 };
+  }
+
+  return { configured: false, webhookUrl: null, status: whResp.status };
+}
+
 export async function testSicrediConnection(
   gateway: Pick<PaymentGatewayRow, 'id' | 'environment' | 'secrets_encrypted' | 'pix_key'> | null
 ): Promise<{ ok: boolean; message: string; webhookConfiguredUrl?: string | null }> {
-  const { accessToken, host, certPem, keyPem, caPem } = await getAccessToken(gateway);
+  await getAccessToken(gateway);
   let webhookConfiguredUrl: string | null = null;
 
   if (gateway?.pix_key) {
-    const whResp = await mTLSRequest({
-      host,
-      path: `/api/v2/webhook/${encodeURIComponent(gateway.pix_key)}`,
-      method: 'GET',
-      certPem,
-      keyPem,
-      caPem,
-      headers: { Authorization: `Bearer ${accessToken}` },
-    });
-    if (whResp.status === 200 && typeof whResp.data === 'object' && whResp.data !== null) {
-      const url = (whResp.data as Record<string, unknown>).webhookUrl;
-      webhookConfiguredUrl = typeof url === 'string' ? url : null;
-    }
+    const wh = await getSicrediWebhook(gateway);
+    webhookConfiguredUrl = wh.webhookUrl;
   }
 
   return {
@@ -350,39 +376,92 @@ export async function getSicrediCharge(
   };
 }
 
+function dedupeReceivedPix(items: ReceivedPixItem[]): ReceivedPixItem[] {
+  const seen = new Set<string>();
+  const out: ReceivedPixItem[] = [];
+  for (const item of items) {
+    if (!item) continue;
+    const key = item.endToEndId || item.txid || '';
+    if (key) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+    }
+    out.push(item);
+  }
+  return out;
+}
+
 export async function listSicrediReceivedPix(
   gateway: Pick<PaymentGatewayRow, 'id' | 'environment' | 'secrets_encrypted'> | null,
   inicioIso: string,
   fimIso: string
 ): Promise<ReceivedPixItem[]> {
   const { accessToken, host, certPem, keyPem, caPem } = await getAccessToken(gateway);
-  const query = new URLSearchParams({
-    inicio: inicioIso,
-    fim: fimIso,
-    'paginacao.paginaAtual': '0',
-    'paginacao.itensPorPagina': '100',
-  }).toString();
+  const allItems: ReceivedPixItem[] = [];
+  const maxPageIndex = 24;
 
-  const resp = await mTLSRequest({
-    host,
-    path: `/api/v2/pix?${query}`,
-    method: 'GET',
-    certPem,
-    keyPem,
-    caPem,
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-    },
-  });
+  for (let page = 0; page <= maxPageIndex; page++) {
+    const query = new URLSearchParams({
+      inicio: inicioIso,
+      fim: fimIso,
+      'paginacao.paginaAtual': String(page),
+      'paginacao.itensPorPagina': '100',
+    }).toString();
 
-  const data = resp.data as Record<string, unknown>;
-  if (resp.status < 200 || resp.status >= 300) {
-    throw new Error(
-      `Erro ao listar Pix recebidos Sicredi (${resp.status}): ${typeof resp.data === 'string' ? resp.data : JSON.stringify(resp.data)}`
-    );
+    const resp = await mTLSRequest({
+      host,
+      path: `/api/v2/pix?${query}`,
+      method: 'GET',
+      certPem,
+      keyPem,
+      caPem,
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    });
+
+    const data = resp.data as Record<string, unknown>;
+    if (resp.status < 200 || resp.status >= 300) {
+      throw new Error(
+        `Erro ao listar Pix recebidos Sicredi (${resp.status}): ${typeof resp.data === 'string' ? resp.data : JSON.stringify(resp.data)}`
+      );
+    }
+
+    const pageItems = Array.isArray(data.pix) ? (data.pix as ReceivedPixItem[]) : [];
+    allItems.push(...pageItems);
+
+    const params = (data.parametros || {}) as Record<string, unknown>;
+    const paginacao = (params.paginacao || {}) as Record<string, unknown>;
+    const totalPages = Number(paginacao.quantidadeDePaginas || 1);
+    if (!Number.isFinite(totalPages) || page >= Math.min(totalPages - 1, maxPageIndex) || pageItems.length === 0) {
+      break;
+    }
   }
 
-  return Array.isArray(data.pix) ? (data.pix as ReceivedPixItem[]) : [];
+  return dedupeReceivedPix(allItems);
+}
+
+export async function listSicrediReceivedPixChunked(
+  gateway: Pick<PaymentGatewayRow, 'id' | 'environment' | 'secrets_encrypted'> | null,
+  hoursBack: number,
+  nowMs: number = Date.now()
+): Promise<ReceivedPixItem[]> {
+  const clampedHours = Math.min(Math.max(Number(hoursBack) || 24, 1), 168);
+  const maxChunkMs = 72 * 3600 * 1000;
+  const startMs = nowMs - clampedHours * 3600 * 1000;
+  const collected: ReceivedPixItem[] = [];
+
+  for (let cursor = startMs; cursor < nowMs; cursor += maxChunkMs) {
+    const chunkEnd = Math.min(cursor + maxChunkMs, nowMs);
+    const items = await listSicrediReceivedPix(
+      gateway,
+      new Date(cursor).toISOString(),
+      new Date(chunkEnd).toISOString()
+    );
+    collected.push(...items);
+  }
+
+  return dedupeReceivedPix(collected);
 }
 
 export async function registerSicrediWebhook(

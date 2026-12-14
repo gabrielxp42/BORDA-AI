@@ -17,8 +17,17 @@ export interface SettleBordaResult {
   found: boolean;
   settled: boolean;
   alreadySettled: boolean;
+  reconciledAlreadyPaid?: boolean;
+  insertedFinancialTx?: boolean;
+  notified?: boolean;
   orderIds: string[];
   transactionIds: string[];
+}
+
+export interface SettleBordaDeps {
+  admin: Pick<ReturnType<typeof getSupabaseAdmin>, 'from'>;
+  notify: typeof notifyBordaPaymentReceived;
+  cancelCharge: typeof cancelSicrediCharge;
 }
 
 interface PaymentHistoryEntry {
@@ -48,7 +57,7 @@ const METADATA_REGEX = /<!--PAYMENT_METADATA:([\s\S]*?)-->/;
 
 const round2 = (v: number): number => Math.round((Number(v) || 0) * 100) / 100;
 
-function parseOrderMetadata(notes?: string | null): { cleanNotes: string; metadata: OrderPaymentMetadata } {
+export function parseOrderMetadata(notes?: string | null): { cleanNotes: string; metadata: OrderPaymentMetadata } {
   if (!notes) return { cleanNotes: '', metadata: {} };
   const match = notes.match(METADATA_REGEX);
   if (match) {
@@ -67,7 +76,7 @@ function parseOrderMetadata(notes?: string | null): { cleanNotes: string; metada
   return { cleanNotes: notes, metadata: {} };
 }
 
-function serializeOrderMetadata(cleanNotes: string, metadata: OrderPaymentMetadata): string {
+export function serializeOrderMetadata(cleanNotes: string, metadata: OrderPaymentMetadata): string {
   const clean = (cleanNotes || '').trim();
   const block = `<!--PAYMENT_METADATA:${JSON.stringify(metadata)}-->`;
   return clean ? `${clean}\n\n${block}` : block;
@@ -84,7 +93,18 @@ function parseJsonMeta(notes?: string | null): Record<string, unknown> {
 }
 
 export async function settleBordaCharge(input: SettleBordaInput): Promise<SettleBordaResult> {
-  const admin = getSupabaseAdmin();
+  return settleBordaChargeWithDeps(input, {
+    admin: getSupabaseAdmin(),
+    notify: notifyBordaPaymentReceived,
+    cancelCharge: cancelSicrediCharge,
+  });
+}
+
+export async function settleBordaChargeWithDeps(
+  input: SettleBordaInput,
+  deps: SettleBordaDeps
+): Promise<SettleBordaResult> {
+  const { admin, notify, cancelCharge } = deps;
 
   const { data: charge, error: chargeErr } = await admin
     .from('pix_charges')
@@ -96,23 +116,20 @@ export async function settleBordaCharge(input: SettleBordaInput): Promise<Settle
     throw new Error(`Erro ao buscar cobranca Pix (${input.txid}): ${chargeErr.message}`);
   }
   if (!charge) {
-    return { found: false, settled: false, alreadySettled: false, orderIds: [], transactionIds: [] };
+    return {
+      found: false,
+      settled: false,
+      alreadySettled: false,
+      reconciledAlreadyPaid: false,
+      insertedFinancialTx: false,
+      notified: false,
+      orderIds: [],
+      transactionIds: [],
+    };
   }
 
   const paidAtIso = input.paidAt || charge.paid_at || new Date().toISOString();
   const e2eid = input.e2eid || charge.e2eid || null;
-
-  await admin
-    .from('pix_charges')
-    .update({
-      status: 'CONCLUIDA',
-      e2eid,
-      paid_at: paidAtIso,
-      payer_name: input.payerName ?? charge.payer_name ?? null,
-      payer_document: input.payerDocument ?? charge.payer_document ?? null,
-      raw_payload: (input.rawPayload as Record<string, unknown> | undefined) ?? charge.raw_payload ?? null,
-    })
-    .eq('id', charge.id);
 
   const rawOrderIds: string[] = [
     ...(Array.isArray(charge.order_ids) ? (charge.order_ids as string[]) : []),
@@ -124,7 +141,33 @@ export async function settleBordaCharge(input: SettleBordaInput): Promise<Settle
   );
 
   if (charge.settled_at) {
-    return { found: true, settled: true, alreadySettled: true, orderIds, transactionIds };
+    return {
+      found: true,
+      settled: true,
+      alreadySettled: true,
+      reconciledAlreadyPaid: false,
+      insertedFinancialTx: false,
+      notified: false,
+      orderIds,
+      transactionIds,
+    };
+  }
+
+  // Persiste apenas prova de pagamento antes de baixar pedidos/parcelas;
+  // status='CONCLUIDA' + settled_at só são gravados atomicamente ao final.
+  const { error: proofErr } = await admin
+    .from('pix_charges')
+    .update({
+      e2eid,
+      paid_at: paidAtIso,
+      payer_name: input.payerName ?? charge.payer_name ?? null,
+      payer_document: input.payerDocument ?? charge.payer_document ?? null,
+      raw_payload: (input.rawPayload as Record<string, unknown> | undefined) ?? charge.raw_payload ?? null,
+    })
+    .eq('id', charge.id);
+
+  if (proofErr) {
+    throw new Error(`Erro ao atualizar prova de pagamento Pix (${input.txid}): ${proofErr.message}`);
   }
 
   const paidAmount = round2(Number(input.paidAmount ?? charge.amount));
@@ -140,6 +183,10 @@ export async function settleBordaCharge(input: SettleBordaInput): Promise<Settle
   let summaryParts: string[] = [];
   const fullyPaidOrderIds: string[] = [];
   let ordersCoveredAmount = 0;
+  let ordersSettledNowCount = 0;
+  let transactionsSettledNowCount = 0;
+  let insertedFinancialTx = false;
+  let notified = false;
 
   // 1. Baixa de Encomendas (`orders`) com detecção inteligente de Sinal vs Quitação Total
   if (orderIds.length > 0) {
@@ -214,6 +261,7 @@ export async function settleBordaCharge(input: SettleBordaInput): Promise<Settle
           throw new Error(`Erro ao atualizar pedido ${ord.id}: ${updErr.message}`);
         }
         ordersCoveredAmount = paidAmount;
+        ordersSettledNowCount++;
       } else {
         fullyPaidOrderIds.push(ord.id);
       }
@@ -266,27 +314,39 @@ export async function settleBordaCharge(input: SettleBordaInput): Promise<Settle
         if (updErr) {
           throw new Error(`Erro ao baixar pedido em lote ${ord.id}: ${updErr.message}`);
         }
+        ordersSettledNowCount++;
         fullyPaidOrderIds.push(ord.id);
       }
     }
 
-    // Lançamento consolidado no caixa idempotente por txid
-    const txAmount = transactionIds.length === 0 ? paidAmount : Math.min(paidAmount, ordersCoveredAmount || paidAmount);
+    // Lançamento consolidado no caixa apenas quando ao menos 1 pedido transitou de estado (evita duplicar baixas manuais)
+    const txAmount = ordersSettledNowCount > 0 ? round2(Math.min(paidAmount, ordersCoveredAmount)) : 0;
     if (txAmount > 0) {
-      const { data: existingTx } = await admin
+      const { data: existingByTxid } = await admin
         .from('financial_transactions')
         .select('id')
         .eq('user_id', charge.user_id)
         .ilike('notes', `%${input.txid}%`)
         .limit(1);
 
-      if (!existingTx || existingTx.length === 0) {
+      let hasExistingTx = Boolean(existingByTxid && existingByTxid.length > 0);
+      if (!hasExistingTx && e2eid) {
+        const { data: existingByE2e } = await admin
+          .from('financial_transactions')
+          .select('id')
+          .eq('user_id', charge.user_id)
+          .ilike('notes', `%${e2eid}%`)
+          .limit(1);
+        hasExistingTx = Boolean(existingByE2e && existingByE2e.length > 0);
+      }
+
+      if (!hasExistingTx) {
         const category = isSignal ? 'Sinal de Pedido' : 'Venda de Bordado';
         const desc = isSignal
           ? `Sinal/Entrada Pix Sicredi (${summaryParts.join(', ') || 'Pedido'})`
           : `Recebimento Pix Sicredi${orders.length > 1 ? ` (${orders.length} pedidos)` : ''}`;
 
-        await admin.from('financial_transactions').insert({
+        const { error: insTxErr } = await admin.from('financial_transactions').insert({
           user_id: charge.user_id,
           type: 'income',
           amount: txAmount,
@@ -306,6 +366,10 @@ export async function settleBordaCharge(input: SettleBordaInput): Promise<Settle
             registeredAt: nowIso,
           }),
         });
+        if (insTxErr) {
+          throw new Error(`Erro ao lancar caixa Pix (${input.txid}): ${insTxErr.message}`);
+        }
+        insertedFinancialTx = true;
       }
     }
   }
@@ -369,7 +433,7 @@ export async function settleBordaCharge(input: SettleBordaInput): Promise<Settle
         ...(e2eid ? { e2eid } : {}),
       };
 
-      await admin
+      const { error: updTxErr } = await admin
         .from('financial_transactions')
         .update({
           amount: isPartialTx ? paidAmount : txVal,
@@ -381,6 +445,11 @@ export async function settleBordaCharge(input: SettleBordaInput): Promise<Settle
         })
         .eq('id', tx.id)
         .eq('user_id', charge.user_id);
+
+      if (updTxErr) {
+        throw new Error(`Erro ao baixar parcela ${tx.id}: ${updTxErr.message}`);
+      }
+      transactionsSettledNowCount++;
 
       if (typeof meta.agreementId === 'string' && meta.agreementId) {
         agreementIdsToCheck.add(meta.agreementId);
@@ -469,7 +538,7 @@ export async function settleBordaCharge(input: SettleBordaInput): Promise<Settle
         : await admin.from('payment_gateways').select('*').eq('user_id', charge.user_id).eq('provider', 'sicredi_pix').maybeSingle();
 
       for (const old of staleCharges) {
-        await cancelSicrediCharge((gw as PaymentGatewayRow | null) || null, old.txid);
+        await cancelCharge((gw as PaymentGatewayRow | null) || null, old.txid);
         await admin
           .from('pix_charges')
           .update({ status: 'REMOVIDA_PELO_USUARIO_RECEBEDOR' })
@@ -479,16 +548,27 @@ export async function settleBordaCharge(input: SettleBordaInput): Promise<Settle
     }
   }
 
+  const didTransitionAnyRecord =
+    ordersSettledNowCount > 0 ||
+    transactionsSettledNowCount > 0 ||
+    (orderIds.length === 0 && transactionIds.length === 0);
+  const reconciledAlreadyPaid =
+    !didTransitionAnyRecord && (orderIds.length > 0 || transactionIds.length > 0);
+
   // 4. Marca atômica de liquidação: garante recibo + alerta Gabi estritamente 1 vez mesmo sob concorrência
-  const { data: claimed } = await admin
+  const { data: claimed, error: claimErr } = await admin
     .from('pix_charges')
-    .update({ settled_at: nowIso })
+    .update({ status: 'CONCLUIDA', settled_at: nowIso })
     .eq('id', charge.id)
     .is('settled_at', null)
     .select('id')
     .maybeSingle();
 
-  if (claimed) {
+  if (claimErr) {
+    throw new Error(`Erro ao finalizar liquidacao da cobranca (${input.txid}): ${claimErr.message}`);
+  }
+
+  if (claimed && didTransitionAnyRecord) {
     let clientName = clientNameFromMeta || input.payerName || null;
     let clientPhone = clientPhoneFromMeta;
 
@@ -506,7 +586,7 @@ export async function settleBordaCharge(input: SettleBordaInput): Promise<Settle
     }
 
     const summary = Array.from(new Set(summaryParts.filter(Boolean))).join(', ') || `Cobrança ${input.txid}`;
-    await notifyBordaPaymentReceived({
+    await notify({
       userId: charge.user_id,
       clientName,
       clientPhone,
@@ -519,12 +599,16 @@ export async function settleBordaCharge(input: SettleBordaInput): Promise<Settle
       payerName: input.payerName,
       e2eid,
     });
+    notified = true;
   }
 
   return {
     found: true,
     settled: true,
     alreadySettled: !claimed,
+    reconciledAlreadyPaid,
+    insertedFinancialTx,
+    notified,
     orderIds,
     transactionIds,
   };

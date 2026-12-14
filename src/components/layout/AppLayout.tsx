@@ -43,6 +43,7 @@ import { CobrancasHub } from '@/pages/CobrancasHub';
 import { LuxurySlideTransition } from '../effects/LuxurySlideTransition';
 import { FastDustTransition } from '../effects/FastDustTransition';
 import { processGabiInstallmentReminders } from '@/services/whatsappService';
+import { isPixGatewayActive, reconcilePixCharges } from '@/services/pixGatewayService';
 import { ReportarProblemaModal } from '@/components/support/ReportarProblemaModal';
 
 interface NavItem {
@@ -356,6 +357,63 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
     return () => {
       if (ordersDebounce) window.clearTimeout(ordersDebounce);
       supabase.removeChannel(channel);
+    };
+  }, [user?.id]);
+
+  // Fallback silencioso e throttled (a cada 3 min entre abas) caso algum webhook do Sicredi atrase
+  useEffect(() => {
+    if (!user?.id) return;
+
+    const COOLDOWN_MS = 3 * 60 * 1000;
+    const STORAGE_KEY = 'borda_pix_last_auto_reconcile_ms';
+    let inFlight = false;
+    let cancelled = false;
+
+    const runAutoReconcile = async () => {
+      if (cancelled || inFlight) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+
+      try {
+        const lastRun = Number(localStorage.getItem(STORAGE_KEY) || '0');
+        if (Number.isFinite(lastRun) && Date.now() - lastRun < COOLDOWN_MS) return;
+
+        const active = await isPixGatewayActive();
+        if (!active || cancelled) return;
+
+        inFlight = true;
+        localStorage.setItem(STORAGE_KEY, String(Date.now()));
+
+        const res = await reconcilePixCharges(6, { verifyOpenCharges: false });
+        if (cancelled) return;
+
+        if (res.settledCount > 0) {
+          window.dispatchEvent(new CustomEvent('borda_orders_changed'));
+          toast.success(
+            `⚡ ${res.settledCount} pagamento(s) Pix conciliado(s) e baixado(s) automaticamente!`,
+            { duration: 7000 }
+          );
+        } else if ((res.reconciledAlreadyPaidCount || 0) > 0) {
+          window.dispatchEvent(new CustomEvent('borda_orders_changed'));
+        }
+      } catch {
+        // Silencioso: falhas transitórias de rede não devem incomodar o operador
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    const initialTimer = window.setTimeout(runAutoReconcile, 4000);
+    const intervalId = window.setInterval(runAutoReconcile, COOLDOWN_MS);
+    const handleFocus = () => {
+      void runAutoReconcile();
+    };
+    window.addEventListener('focus', handleFocus);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(initialTimer);
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', handleFocus);
     };
   }, [user?.id]);
 

@@ -1,11 +1,13 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { encryptJson, decryptJson } from '../_lib/crypto.js';
 import {
+  maskWebhookUrlSecret,
   registerSicrediWebhook,
   resolveSicrediCredentials,
   testSicrediConnection,
 } from '../_lib/providers/sicrediPix.js';
 import type { PaymentGatewayRow, SicrediSecrets } from '../_lib/providers/types.js';
+import { isDirectBordaWebhookUrl, resolveDirectBordaWebhookUrl } from '../_lib/reconcilePix.js';
 import {
   getSupabaseAdmin,
   handleApiError,
@@ -168,6 +170,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     if (action === 'test') {
       try {
         const result = await testSicrediConnection(effectiveGateway);
+        const expected = resolveDirectBordaWebhookUrl();
+        const webhookMatchesDirect = isDirectBordaWebhookUrl(result.webhookConfiguredUrl, expected.baseUrl);
+        const maskedConfigured = maskWebhookUrlSecret(result.webhookConfiguredUrl);
         if (row) {
           await admin
             .from('payment_gateways')
@@ -178,7 +183,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             })
             .eq('id', row.id);
         }
-        sendJson(res, 200, result);
+        sendJson(res, 200, {
+          ...result,
+          webhookConfiguredUrl: maskedConfigured,
+          webhookMatchesDirect,
+        });
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Erro desconhecido no teste Sicredi';
         if (row) {
@@ -200,32 +209,35 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       if (!effectiveGateway?.pix_key) {
         throw new HttpError(400, 'Informe e salve a Chave Pix antes de registrar o webhook.');
       }
-      const secret = (process.env.PIX_WEBHOOK_SECRET || '').trim();
-      const baseWebhook =
-        body.webhookUrl?.trim() ||
-        process.env.PIX_PRIMARY_WEBHOOK_URL?.trim() ||
-        'https://iadirect.com.br/api/pix/webhook';
-
-      const parsedUrl = new URL(baseWebhook);
-      if (secret && !parsedUrl.searchParams.has('secret')) {
-        parsedUrl.searchParams.set('secret', secret);
-      }
-      const finalWebhookUrl = parsedUrl.toString();
+      const { finalUrl: finalWebhookUrl, maskedUrl } = resolveDirectBordaWebhookUrl(body.webhookUrl);
 
       const resp = await registerSicrediWebhook(effectiveGateway, finalWebhookUrl);
-      if (row) {
+      const nowIso = new Date().toISOString();
+      if (effectiveGateway.pix_key) {
         await admin
           .from('payment_gateways')
           .update({
-            webhook_url: finalWebhookUrl.replace(/secret=[^&]+/, 'secret=***'),
-            webhook_registered_at: new Date().toISOString(),
+            webhook_url: maskedUrl,
+            webhook_registered_at: nowIso,
+            last_tested_at: nowIso,
+            last_test_status: 'success',
+            last_test_message: 'Webhook direto BORDA-AI registrado no Sicredi.',
+          })
+          .eq('provider', 'sicredi_pix')
+          .eq('pix_key', effectiveGateway.pix_key);
+      } else if (row) {
+        await admin
+          .from('payment_gateways')
+          .update({
+            webhook_url: maskedUrl,
+            webhook_registered_at: nowIso,
           })
           .eq('id', row.id);
       }
 
       sendJson(res, 200, {
         ok: true,
-        webhookUrl: finalWebhookUrl.replace(/secret=[^&]+/, 'secret=***'),
+        webhookUrl: maskedUrl,
         sicrediResponse: resp,
       });
       return;

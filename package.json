@@ -9,6 +9,7 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "test": "node scripts/test-embroidery.mjs",
+    "test:pix": "node scripts/test-pix-settlement.mjs",
     "typecheck": "tsc --noEmit",
     "diagnose:embroidery": "node scripts/diagnose-embroidery.mjs",
     "test:embroidery:browser": "playwright test -c playwright.embroidery.config.mjs"

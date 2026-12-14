@@ -25,6 +25,12 @@ export const PixGatewaySettingsCard: React.FC = () => {
   const [testing, setTesting] = useState(false);
   const [registeringWh, setRegisteringWh] = useState(false);
   const [reconciling, setReconciling] = useState(false);
+  const [healing7d, setHealing7d] = useState(false);
+  const [webhookCheck, setWebhookCheck] = useState<{
+    checked: boolean;
+    url: string | null;
+    matchesDirect: boolean;
+  } | null>(null);
   const [config, setConfig] = useState<PixGatewayPublicConfig | null>(null);
 
   const [environment, setEnvironment] = useState<'production' | 'sandbox'>('production');
@@ -114,7 +120,18 @@ export const PixGatewaySettingsCard: React.FC = () => {
     setTesting(true);
     try {
       const res = await testPixConnection();
-      toast.success(res.message);
+      setWebhookCheck({
+        checked: true,
+        url: res.webhookConfiguredUrl ?? null,
+        matchesDirect: Boolean(res.webhookMatchesDirect),
+      });
+      if (res.webhookMatchesDirect) {
+        toast.success(`${res.message} Webhook direto BORDA-AI ativo no Sicredi.`);
+      } else {
+        toast.warning(
+          `${res.message} Atencao: webhook no Sicredi (${res.webhookConfiguredUrl || 'nao configurado'}) nao aponta para o BORDA-AI.`
+        );
+      }
       await loadConfig();
     } catch (err: any) {
       toast.error(err?.message || 'Falha no teste mTLS/OAuth2 Sicredi.');
@@ -128,6 +145,11 @@ export const PixGatewaySettingsCard: React.FC = () => {
     setRegisteringWh(true);
     try {
       const res = await registerPixWebhook(webhookUrlOverride.trim() || undefined);
+      setWebhookCheck({
+        checked: true,
+        url: res.webhookUrl,
+        matchesDirect: !webhookUrlOverride.trim(),
+      });
       toast.success(`Webhook registrado no Sicredi: ${res.webhookUrl}`);
       await loadConfig();
     } catch (err: any) {
@@ -137,19 +159,51 @@ export const PixGatewaySettingsCard: React.FC = () => {
     }
   };
 
+  const formatReconcileToast = (res: Awaited<ReturnType<typeof reconcilePixCharges>>, label: string) => {
+    const alreadyPaid = res.reconciledAlreadyPaidCount || 0;
+    const healed = res.webhookHealth?.some((w) => w.healed);
+    if (res.settledCount > 0) {
+      window.dispatchEvent(new CustomEvent('borda_orders_changed'));
+      toast.success(
+        `${res.settledCount} pedido(s) baixado(s) automaticamente${alreadyPaid ? ` (+${alreadyPaid} ja baixado(s) manualmente sincronizado(s))` : ''}${healed ? ' e webhook reparado!' : '!'}`
+      );
+    } else if (alreadyPaid > 0) {
+      window.dispatchEvent(new CustomEvent('borda_orders_changed'));
+      toast.success(
+        `${alreadyPaid} cobranca(s) sincronizada(s) sem duplicar caixa (pedidos ja baixados manualmente)${healed ? ' e webhook reparado!' : '.'}`
+      );
+    } else {
+      toast.info(
+        `Conciliacao (${label}) concluida: ${res.checkedReceivedCount} Pix recebidos${healed ? ', webhook direto BORDA-AI re-registrado' : ''}, nenhum pendente novo.`
+      );
+    }
+  };
+
   const handleReconcile = async () => {
     setReconciling(true);
     try {
-      const res = await reconcilePixCharges(24);
-      if (res.settledCount > 0) {
-        toast.success(`${res.settledCount} pedido(s) baixado(s) automaticamente pela conciliacao Pix!`);
-      } else {
-        toast.info(`Conciliacao concluida: ${res.checkedReceivedCount} Pix recebidos nas ultimas 24h, nenhum pendente novo.`);
-      }
+      const res = await reconcilePixCharges(48);
+      formatReconcileToast(res, '48h');
     } catch (err: any) {
       toast.error(err?.message || 'Erro ao conciliar Pix recebidos.');
     } finally {
       setReconciling(false);
+    }
+  };
+
+  const handleHealAndReconcile7d = async () => {
+    setHealing7d(true);
+    try {
+      const res = await reconcilePixCharges(168, {
+        autoHealWebhook: true,
+        verifyOpenCharges: true,
+      });
+      formatReconcileToast(res, '7 dias');
+      await loadConfig();
+    } catch (err: any) {
+      toast.error(err?.message || 'Erro ao conciliar 7 dias / reparar webhook.');
+    } finally {
+      setHealing7d(false);
     }
   };
 
@@ -224,11 +278,21 @@ export const PixGatewaySettingsCard: React.FC = () => {
           <button
             type="button"
             onClick={handleReconcile}
-            disabled={reconciling}
+            disabled={reconciling || healing7d}
             className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-purple-600/20 hover:bg-purple-600/30 border border-purple-500/30 text-xs font-bold text-purple-200 transition-all cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={`h-4 w-4 ${reconciling ? 'animate-spin' : ''}`} />
-            {reconciling ? 'Conciliando...' : 'Conciliar 24h'}
+            {reconciling ? 'Conciliando...' : 'Conciliar 48h'}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleHealAndReconcile7d}
+            disabled={reconciling || healing7d}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/30 text-xs font-bold text-amber-200 transition-all cursor-pointer disabled:opacity-50"
+          >
+            <Webhook className={`h-4 w-4 ${healing7d ? 'animate-pulse' : ''}`} />
+            {healing7d ? 'Reparando...' : 'Conciliar 7 dias + Reparar Webhook'}
           </button>
         </div>
       </div>
@@ -413,9 +477,21 @@ export const PixGatewaySettingsCard: React.FC = () => {
               type="text"
               value={webhookUrlOverride}
               onChange={(e) => setWebhookUrlOverride(e.target.value)}
-              placeholder={config?.gateway?.webhook_url || 'Padrao automatico: https://iadirect.com.br/api/pix/webhook (roteia BORDA* -> BORDA-AI)'}
+              placeholder={config?.gateway?.webhook_url || 'Padrao automatico: https://borda-ai.vercel.app/api/pix/webhook (direto no BORDA-AI)'}
               className="w-full bg-black/40 border border-white/10 rounded-xl px-4 py-2.5 text-xs text-zinc-200 focus:border-emerald-500 outline-none"
             />
+            {webhookCheck?.checked && (
+              <p className={`text-[11px] font-semibold flex items-center gap-1.5 ${webhookCheck.matchesDirect ? 'text-emerald-400' : 'text-amber-300'}`}>
+                {webhookCheck.matchesDirect ? (
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                ) : (
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                )}
+                {webhookCheck.matchesDirect
+                  ? `Sicredi apontando diretamente para o BORDA-AI (${webhookCheck.url})`
+                  : `Sicredi retornou webhook diferente/ausente: ${webhookCheck.url || 'nenhum'} — clique em "Registrar Webhook" ou "Conciliar 7 dias + Reparar Webhook"`}
+              </p>
+            )}
             {config?.gateway?.webhook_registered_at && (
               <p className="text-[11px] text-emerald-400 font-semibold">
                 Webhook ativo registrado em {new Date(config.gateway.webhook_registered_at).toLocaleString('pt-BR')}
