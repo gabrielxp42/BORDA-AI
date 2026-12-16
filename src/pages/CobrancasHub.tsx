@@ -6,7 +6,7 @@ import { useProfile } from '@/contexts/ProfileContext';
 import { useCompanySettings } from '@/contexts/CompanySettingsContext';
 import { printClientStatementPDF } from '@/services/pdfGenerator';
 import { sendEvolutionText } from '@/services/whatsappService';
-import { groupIntoAgreements, isInstallment, ordersCoveredByAgreements, settleInstallment, Agreement } from '@/services/installmentService';
+import { deleteInstallmentTransaction, groupIntoAgreements, isInstallment, ordersCoveredByAgreements, settleInstallment, Agreement } from '@/services/installmentService';
 import { AgreementsPanel } from '@/components/billing/AgreementsPanel';
 import { AgreementDetailsModal } from '@/components/billing/AgreementDetailsModal';
 import { ChefeOverviewPanel } from '@/components/billing/ChefeOverviewPanel';
@@ -2083,26 +2083,13 @@ export const CobrancasHub: React.FC<CobrancasHubProps> = ({ isOpen, onClose }) =
                 type="button"
                 onClick={async () => {
                   try {
-                    // Desfaz vinculo nos pedidos vinculados para que voltem a ficar disponiveis
-                    const assocIds = txToDelete.metadata?.associatedOrderIds || (txToDelete.order_id ? [txToDelete.order_id] : []);
-                    if (assocIds.length > 0) {
-                      for (const ordId of assocIds) {
-                        const { data: ord } = await supabase.from('orders').select('notes').eq('id', ordId).maybeSingle();
-                        if (ord?.notes) {
-                          const cleanedNotes = ord.notes
-                            .replace(/\[ACORDO COMERCIAL[^\]]*\]/gi, '')
-                            .replace(/\[ACORDO_ATIVO[^\]]*\]/gi, '')
-                            .trim();
-                          await supabase.from('orders').update({ notes: cleanedNotes }).eq('id', ordId);
-                        }
-                      }
-                    }
+                    const { restoredOrders } = await deleteInstallmentTransaction(txToDelete.id);
 
-                    // Exclui o lancamento
-                    const { error } = await supabase.from('financial_transactions').delete().eq('id', txToDelete.id);
-                    if (error) throw error;
-
-                    toast.success('🎉 Entrada futura / lançamento excluído com sucesso!');
+                    toast.success(
+                      restoredOrders > 0
+                        ? `🎉 Lançamento excluído e ${restoredOrders} pedido(s) devolvido(s) para Pendente!`
+                        : '🎉 Entrada futura / lançamento excluído com sucesso!'
+                    );
                     window.dispatchEvent(new CustomEvent('borda_orders_changed'));
                     fetchPendingData();
                     fetchAgreements();

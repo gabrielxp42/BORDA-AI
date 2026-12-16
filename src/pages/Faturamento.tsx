@@ -63,7 +63,7 @@ import { ptBR } from 'date-fns/locale';
 import { toast } from 'sonner';
 import { formatCurrency } from '@/utils/currencyFormatter';
 import { getOrderCashReceipts, getOrderNetValue, isOrderInAgreement, outstandingOrderAmount, parsePaymentMetadata, formatPaymentMethodName, isOrderLinkedTx } from '@/utils/paymentHelper';
-import { isInstallment, ordersCoveredByAgreements, parseInstallmentMeta, updateInstallmentDueDate } from '@/services/installmentService';
+import { deleteInstallmentTransaction, isInstallment, ordersCoveredByAgreements, parseInstallmentMeta, updateInstallmentDueDate } from '@/services/installmentService';
 import { fetchAllRows } from '@/utils/fetchAllRows';
 import { syncLocalToCloud } from '@/utils/cloudSync';
 
@@ -519,13 +519,19 @@ export const Faturamento: React.FC = () => {
 
   const handleDeleteTransaction = async (id: string) => {
     setFinancialTransactions(prev => prev.filter(t => t.id !== id));
-    toast.info('Lançamento removido.');
-    
-    // Remove do Supabase em background
+
+    // Remove do Supabase e restaura pedidos se era a ultima parcela de um acordo
     try {
-      await supabase.from('financial_transactions').delete().eq('id', id);
+      const { restoredOrders } = await deleteInstallmentTransaction(id);
+      if (restoredOrders > 0) {
+        toast.success(`Lançamento removido e ${restoredOrders} pedido(s) devolvido(s) para Pendente!`);
+        window.dispatchEvent(new CustomEvent('borda_orders_changed'));
+      } else {
+        toast.info('Lançamento removido.');
+      }
     } catch (err) {
       console.error('Erro ao remover transação da nuvem:', err);
+      toast.error('Erro ao remover lançamento.');
     }
   };
 

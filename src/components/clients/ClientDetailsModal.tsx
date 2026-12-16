@@ -22,7 +22,8 @@ import {
   Check,
   ArrowRight,
   Pencil,
-  Layers
+  Layers,
+  RotateCcw
 } from 'lucide-react';
 import { Client } from '@/types/borda';
 import { supabase } from '@/integrations/supabase/client';
@@ -36,7 +37,7 @@ import { printClientStatementPDF } from '@/services/pdfGenerator';
 import { WhatsAppBillingModal } from '@/components/billing/WhatsAppBillingModal';
 import { PaymentStatusModal } from '@/components/orders/PaymentStatusModal';
 import { CreateInstallmentAgreementModal } from '@/components/billing/CreateInstallmentAgreementModal';
-import { agreementStatusForOrder, groupIntoAgreements, type Agreement } from '@/services/installmentService';
+import { agreementStatusForOrder, groupIntoAgreements, releaseOrderFromAgreement, type Agreement } from '@/services/installmentService';
 import { isOrderInAgreement, outstandingOrderAmount, parsePaymentMetadata } from '@/utils/paymentHelper';
 import { fetchAllRows } from '@/utils/fetchAllRows';
 
@@ -519,12 +520,52 @@ export const ClientDetailsModal: React.FC<ClientDetailsModalProps> = ({
               {ordersInAgreement.length > 0 && (
                 <section className="space-y-2" aria-label="Pedidos em acordo">
                   <h4 className="text-xs font-semibold text-zinc-400">Pedidos em acordo ({ordersInAgreement.length})</h4>
-                  {ordersInAgreement.map(order => (
-                    <div key={order.id} className="p-3 rounded-2xl bg-white/[0.03] border border-white/10 flex items-center justify-between text-xs">
-                      <span className="font-bold text-white">Pedido #{order.order_number || order.id.slice(0, 6)}</span>
-                      <span className="rounded-full bg-purple-500/15 px-2 py-0.5 text-purple-300">Em acordo</span>
-                    </div>
-                  ))}
+                  {ordersInAgreement.map(order => {
+                    const { metadata } = parsePaymentMetadata(order.notes);
+                    const hasActiveAgreement = agreements.some(
+                      a => !a.isSettled && (a.agreementId === metadata.agreementId || a.associatedOrderIds.includes(order.id))
+                    );
+                    return (
+                      <div key={order.id} className="p-3 rounded-2xl bg-white/[0.03] border border-white/10 flex items-center justify-between gap-2 text-xs">
+                        <div className="min-w-0">
+                          <span className="font-bold text-white block">Pedido #{order.order_number || order.id.slice(0, 6)}</span>
+                          {canSeeFinancials && (
+                            <span className="text-[10px] text-zinc-400">
+                              {formatCurrency(order.total_amount || 0, canSeeFinancials)}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {hasActiveAgreement ? (
+                            <span className="rounded-full bg-purple-500/15 px-2 py-0.5 text-purple-300">Em acordo</span>
+                          ) : (
+                            <>
+                              <span className="rounded-full bg-amber-500/15 border border-amber-500/30 px-2 py-0.5 text-[10px] font-bold text-amber-300">
+                                Acordo removido
+                              </span>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    await releaseOrderFromAgreement(order.id);
+                                    toast.success(`Pedido #${order.order_number || order.id.slice(0, 6)} voltou para Pendente!`);
+                                    await fetchClientOrders();
+                                    window.dispatchEvent(new CustomEvent('borda_orders_changed'));
+                                  } catch (err: any) {
+                                    toast.error('Erro ao liberar pedido: ' + (err?.message || 'tente novamente'));
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-[10px] font-black cursor-pointer transition-all"
+                              >
+                                <RotateCcw className="h-3 w-3" />
+                                Voltar p/ Pendente
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
                 </section>
               )}
             </div>

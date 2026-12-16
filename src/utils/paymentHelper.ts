@@ -43,9 +43,44 @@ export interface OrderPaymentRecord {
 
 export function isOrderInAgreement(order: Pick<OrderPaymentRecord, 'notes' | 'payment_status'>): boolean {
   if (order.payment_status === 'in_agreement') return true;
+  if (order.payment_status === 'paid') return false;
   const { metadata, cleanNotes } = parsePaymentMetadata(order.notes);
   return (Boolean(metadata.agreementId) && !metadata.agreementSettledAt)
-    || (order.payment_status !== 'paid' && /\[ACORDO COMERCIAL|\[ACORDO_ATIVO|Vinculado ao Acordo/i.test(cleanNotes));
+    || /\[ACORDO COMERCIAL|\[ACORDO_ATIVO|Vinculado ao Acordo/i.test(cleanNotes);
+}
+
+export function buildRestoredOrderFromAgreement(
+  order: Pick<OrderPaymentRecord, 'notes' | 'payment_status'>
+): { payment_status: 'half_paid' | 'pending'; notes: string } {
+  const { cleanNotes, metadata } = parsePaymentMetadata(order.notes);
+  const cleanedText = cleanNotes
+    .replace(/\[ACORDO COMERCIAL[^\]]*\]/gi, '')
+    .replace(/\[ACORDO_ATIVO[^\]]*\]/gi, '')
+    .replace(/Vinculado ao Acordo[^\n]*/gi, '')
+    .trim();
+
+  const {
+    agreementId: _agreementId,
+    agreementCreatedAt: _agreementCreatedAt,
+    agreementOriginalDeposit,
+    agreementOriginalPaidAt: _agreementOriginalPaidAt,
+    agreementSettledAt: _agreementSettledAt,
+    ...restMeta
+  } = metadata;
+
+  const currentDeposit = Number(restMeta.depositAmount || 0);
+  const origDeposit = Number(agreementOriginalDeposit || 0);
+  if (origDeposit > 0 && currentDeposit <= 0) {
+    restMeta.depositAmount = origDeposit;
+  }
+
+  const effectiveDeposit = Number(restMeta.depositAmount || 0);
+  const payment_status: 'half_paid' | 'pending' = effectiveDeposit > 0 ? 'half_paid' : 'pending';
+
+  return {
+    payment_status,
+    notes: serializePaymentMetadata(cleanedText, restMeta),
+  };
 }
 
 export function outstandingOrderAmount(order: OrderPaymentRecord): number {

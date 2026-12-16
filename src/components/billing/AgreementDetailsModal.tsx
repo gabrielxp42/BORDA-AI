@@ -1,14 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import {
   X, CalendarClock, CheckCircle2, Clock, AlertTriangle,
-  Pencil, Check, Package, User, Wallet, TrendingUp, QrCode
+  Pencil, Check, Package, User, Wallet, TrendingUp, QrCode, Trash2
 } from 'lucide-react';
 import { format } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import { toast } from 'sonner';
 import {
   Agreement, InstallmentRow,
-  updateInstallmentDueDate, settleInstallment,
+  updateInstallmentDueDate, settleInstallment, deleteAgreement,
 } from '@/services/installmentService';
 import { parseLocalDate, toLocalDateInput, diffInDays } from '@/utils/dateHelper';
 import { formatPaymentMethodName } from '@/utils/paymentHelper';
@@ -52,6 +52,7 @@ export const AgreementDetailsModal: React.FC<AgreementDetailsModalProps> = ({
   const [selectedParcelForPaymentModal, setSelectedParcelForPaymentModal] = useState<any | null>(null);
   const [hasPixGateway, setHasPixGateway] = useState(false);
   const [pixParcel, setPixParcel] = useState<InstallmentRow | null>(null);
+  const [confirmCancelAgreement, setConfirmCancelAgreement] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -106,6 +107,27 @@ export const AgreementDetailsModal: React.FC<AgreementDetailsModalProps> = ({
       onChanged?.();
     } catch (err: any) {
       toast.error('Não foi possível dar baixa: ' + (err?.message || 'erro desconhecido'));
+    } finally {
+      setSalvando(false);
+    }
+  };
+
+  const handleCancelarAcordo = async () => {
+    setSalvando(true);
+    try {
+      const ids = a.installments.map((i) => i.id);
+      const { restoredOrders } = await deleteAgreement(a.agreementId, ids);
+      toast.success(
+        restoredOrders > 0
+          ? `Acordo cancelado e ${restoredOrders} pedido(s) devolvido(s) para Pendente!`
+          : 'Acordo cancelado com sucesso!'
+      );
+      window.dispatchEvent(new CustomEvent('borda_orders_changed'));
+      setConfirmCancelAgreement(false);
+      onChanged?.();
+      onClose();
+    } catch (err: any) {
+      toast.error(err?.message || 'Não foi possível cancelar o acordo.');
     } finally {
       setSalvando(false);
     }
@@ -202,7 +224,28 @@ export const AgreementDetailsModal: React.FC<AgreementDetailsModalProps> = ({
           {a.installments.map(p => {
             const st = situacao(p);
             const editando = editandoId === p.id;
-            return (
+            const handleCancelarAcordo = async () => {
+    setSalvando(true);
+    try {
+      const ids = a.installments.map((i) => i.id);
+      const { restoredOrders } = await deleteAgreement(a.agreementId, ids);
+      toast.success(
+        restoredOrders > 0
+          ? `Acordo cancelado e ${restoredOrders} pedido(s) devolvido(s) para Pendente!`
+          : 'Acordo cancelado com sucesso!'
+      );
+      window.dispatchEvent(new CustomEvent('borda_orders_changed'));
+      setConfirmCancelAgreement(false);
+      onChanged?.();
+      onClose();
+    } catch (err: any) {
+      toast.error(err?.message || 'Não foi possível cancelar o acordo.');
+    } finally {
+      setSalvando(false);
+    }
+  };
+
+  return (
               <div
                 key={p.id}
                 className="flex flex-wrap items-center gap-3 rounded-2xl border border-white/10 bg-white/[0.03] px-3.5 py-3 hover:bg-white/[0.06] transition-colors"
@@ -305,10 +348,48 @@ export const AgreementDetailsModal: React.FC<AgreementDetailsModalProps> = ({
           })}
         </div>
 
-        <div className="px-5 py-3.5 border-t border-white/10 bg-white/5 text-[11px] text-zinc-400 font-semibold">
-          {a.isSettled
-            ? '✅ Acordo totalmente quitado.'
-            : `${a.totalCount - a.paidCount} parcela(s) em aberto — ${brl(a.pendingTotal, canSeeFinancials)} a receber.`}
+        <div className="px-5 py-3.5 border-t border-white/10 bg-white/5 flex flex-wrap items-center justify-between gap-3 text-[11px] text-zinc-400 font-semibold">
+          <span>
+            {a.isSettled
+              ? '✅ Acordo totalmente quitado.'
+              : `${a.totalCount - a.paidCount} parcela(s) em aberto — ${brl(a.pendingTotal, canSeeFinancials)} a receber.`}
+          </span>
+
+          {a.paidCount === 0 && (
+            confirmCancelAgreement ? (
+              <div className="flex flex-wrap items-center gap-2 bg-rose-500/10 border border-rose-500/30 rounded-xl px-3 py-1.5">
+                <span className="text-[11px] text-rose-200 font-bold">
+                  Cancelar este acordo? As parcelas serão excluídas e os pedidos voltarão para Pendente.
+                </span>
+                <button
+                  type="button"
+                  disabled={salvando}
+                  onClick={() => setConfirmCancelAgreement(false)}
+                  className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-zinc-200 text-[10px] font-bold cursor-pointer disabled:opacity-50"
+                >
+                  Voltar
+                </button>
+                <button
+                  type="button"
+                  disabled={salvando}
+                  onClick={handleCancelarAcordo}
+                  className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-black cursor-pointer disabled:opacity-50"
+                >
+                  {salvando ? 'Cancelando...' : 'Confirmar Cancelamento'}
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={salvando}
+                onClick={() => setConfirmCancelAgreement(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-300 text-[11px] font-bold transition-all cursor-pointer disabled:opacity-50"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Cancelar Acordo
+              </button>
+            )
+          )}
         </div>
       </div>
 

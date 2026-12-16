@@ -1,6 +1,6 @@
 import { supabase } from '@/integrations/supabase/client';
 import { parseLocalDate, toLocalDateInput } from '@/utils/dateHelper';
-import { parsePaymentMetadata, serializePaymentMetadata } from '@/utils/paymentHelper';
+import { buildRestoredOrderFromAgreement, parsePaymentMetadata, serializePaymentMetadata } from '@/utils/paymentHelper';
 
 /**
  * ACORDOS DE PARCELAMENTO
@@ -233,56 +233,242 @@ export async function settleInstallment(
   if (error) throw error;
 }
 
-/** Remove um acordo inteiro (todas as parcelas ainda em aberto) e restaura pedidos. */
-export async function deleteAgreement(agreementId: string, ids: string[]): Promise<void> {
-  if (!ids.length && !agreementId) return;
+type DbClient = Pick<typeof supabase, 'from'>;
 
-  try {
-    // 1. Localiza os pedidos vinculados para restaurá-los
-    const { data: txs } = await supabase
-      .from('financial_transactions')
-      .select('notes')
-      .in('id', ids.length ? ids : ['']);
+/** Restaura pedidos vinculados a um acordo de volta para pending/half_paid. */
+export async function restoreOrdersFromAgreementWithClient(
+  client: DbClient,
+  agreementId?: string,
+  orderIds: string[] = []
+): Promise<number> {
+  const uniqueOrderIds = Array.from(new Set(orderIds.filter(Boolean)));
+  const candidates = new Map<string, { id: string; payment_status?: string | null; notes?: string | null }>();
 
-    const associatedOrderIds = new Set<string>();
-    (txs || []).forEach(t => {
-      const meta = parseInstallmentMeta(t.notes);
-      if (meta.associatedOrderIds && Array.isArray(meta.associatedOrderIds)) {
-        meta.associatedOrderIds.forEach(id => associatedOrderIds.add(id));
-      }
-    });
-
-    const orderIdList = Array.from(associatedOrderIds);
-    if (orderIdList.length > 0) {
-      // Restaura pedidos de volta para 'pending'
-      const { data: orders } = await supabase
-        .from('orders')
-        .select('id, payment_status, notes')
-        .in('id', orderIdList);
-
-      for (const ord of (orders || [])) {
-        if (ord.payment_status === 'in_agreement') {
-          const { cleanNotes, metadata } = parsePaymentMetadata(ord.notes);
-          const { agreementId: _, agreementCreatedAt: __, ...restMeta } = metadata as any;
-          await supabase
-            .from('orders')
-            .update({
-              payment_status: restMeta.depositAmount ? 'half_paid' : 'pending',
-              notes: serializePaymentMetadata(cleanNotes, restMeta),
-            })
-            .eq('id', ord.id);
-        }
-      }
+  if (uniqueOrderIds.length > 0) {
+    const { data: byIdRows, error: byIdErr } = await client
+      .from('orders')
+      .select('id, payment_status, notes')
+      .in('id', uniqueOrderIds);
+    if (byIdErr) throw byIdErr;
+    for (const row of byIdRows || []) {
+      candidates.set(row.id, row);
     }
-  } catch (err) {
-    console.error('Erro ao restaurar pedidos ao deletar acordo:', err);
   }
 
-  // 2. Deleta as transações
-  const query = ids.length 
-    ? supabase.from('financial_transactions').delete().in('id', ids)
-    : supabase.from('financial_transactions').delete().ilike('notes', `%${agreementId}%`);
+  if (agreementId && agreementId.trim()) {
+    const { data: byNoteRows, error: byNoteErr } = await client
+      .from('orders')
+      .select('id, payment_status, notes')
+      .ilike('notes', `%${agreementId.trim()}%`);
+    if (byNoteErr) throw byNoteErr;
+    for (const row of byNoteRows || []) {
+      candidates.set(row.id, row);
+    }
+  }
 
-  const { error } = await query;
-  if (error) throw error;
+  let restored = 0;
+  for (const ord of candidates.values()) {
+    if (ord.payment_status === 'paid') continue;
+    const { metadata, cleanNotes } = parsePaymentMetadata(ord.notes);
+    const hasLegacyTag = /\[ACORDO COMERCIAL|\[ACORDO_ATIVO|Vinculado ao Acordo/i.test(cleanNotes);
+    const matchesAgreement =
+      ord.payment_status === 'in_agreement' ||
+      Boolean(metadata.agreementId) ||
+      hasLegacyTag;
+
+    if (!matchesAgreement) continue;
+
+    const restoredPayload = buildRestoredOrderFromAgreement(ord);
+    const { error: updErr } = await client
+      .from('orders')
+      .update({
+        payment_status: restoredPayload.payment_status,
+        notes: restoredPayload.notes,
+      })
+      .eq('id', ord.id);
+    if (updErr) throw updErr;
+    restored++;
+  }
+
+  return restored;
+}
+
+export async function restoreOrdersFromAgreement(
+  agreementId?: string,
+  orderIds: string[] = []
+): Promise<number> {
+  return restoreOrdersFromAgreementWithClient(supabase, agreementId, orderIds);
+}
+
+/** Libera manualmente um pedido preso em acordo órfão de volta para Pendente/Sinal. */
+export async function releaseOrderFromAgreementWithClient(
+  client: DbClient,
+  orderId: string
+): Promise<boolean> {
+  const { data: ord, error: fetchErr } = await client
+    .from('orders')
+    .select('id, payment_status, notes')
+    .eq('id', orderId)
+    .maybeSingle();
+
+  if (fetchErr) throw fetchErr;
+  if (!ord || ord.payment_status === 'paid') return false;
+
+  const restoredPayload = buildRestoredOrderFromAgreement(ord);
+  const { error: updErr } = await client
+    .from('orders')
+    .update({
+      payment_status: restoredPayload.payment_status,
+      notes: restoredPayload.notes,
+    })
+    .eq('id', ord.id);
+  if (updErr) throw updErr;
+  return true;
+}
+
+export async function releaseOrderFromAgreement(orderId: string): Promise<boolean> {
+  return releaseOrderFromAgreementWithClient(supabase, orderId);
+}
+
+/** Remove um acordo inteiro (todas as parcelas em aberto) e restaura pedidos. */
+export async function deleteAgreementWithClient(
+  client: DbClient,
+  agreementId: string,
+  ids: string[] = []
+): Promise<{ restoredOrders: number }> {
+  const uniqueIds = Array.from(new Set(ids.filter(Boolean)));
+  if (!uniqueIds.length && !agreementId?.trim()) {
+    return { restoredOrders: 0 };
+  }
+
+  const txMap = new Map<string, { id: string; status?: string | null; order_id?: string | null; notes?: string | null }>();
+
+  if (uniqueIds.length > 0) {
+    const { data: byIds, error: byIdsErr } = await client
+      .from('financial_transactions')
+      .select('id, status, order_id, notes')
+      .in('id', uniqueIds);
+    if (byIdsErr) throw byIdsErr;
+    for (const row of byIds || []) {
+      txMap.set(row.id, row);
+    }
+  }
+
+  if (agreementId && agreementId.trim()) {
+    const { data: byAgr, error: byAgrErr } = await client
+      .from('financial_transactions')
+      .select('id, status, order_id, notes')
+      .ilike('notes', `%${agreementId.trim()}%`);
+    if (byAgrErr) throw byAgrErr;
+    for (const row of byAgr || []) {
+      txMap.set(row.id, row);
+    }
+  }
+
+  const txs = Array.from(txMap.values());
+  if (txs.some((t) => t.status === 'paid')) {
+    throw new Error(
+      'Não é possível cancelar um acordo que já possui parcela paga. Estorne/ajuste as parcelas pagas primeiro.'
+    );
+  }
+
+  const associatedOrderIds = new Set<string>();
+  for (const t of txs) {
+    if (t.order_id) associatedOrderIds.add(String(t.order_id));
+    const meta = parseInstallmentMeta(t.notes);
+    if (Array.isArray(meta.associatedOrderIds)) {
+      meta.associatedOrderIds.forEach((id) => {
+        if (id) associatedOrderIds.add(String(id));
+      });
+    }
+  }
+
+  const idsToDelete = txs.map((t) => t.id);
+  if (idsToDelete.length > 0) {
+    const { error: delErr } = await client
+      .from('financial_transactions')
+      .delete()
+      .in('id', idsToDelete);
+    if (delErr) throw delErr;
+  } else if (agreementId && agreementId.trim()) {
+    const { error: delErr } = await client
+      .from('financial_transactions')
+      .delete()
+      .ilike('notes', `%${agreementId.trim()}%`);
+    if (delErr) throw delErr;
+  }
+
+  const restoredOrders = await restoreOrdersFromAgreementWithClient(
+    client,
+    agreementId,
+    Array.from(associatedOrderIds)
+  );
+
+  return { restoredOrders };
+}
+
+export async function deleteAgreement(
+  agreementId: string,
+  ids: string[] = []
+): Promise<{ restoredOrders: number }> {
+  return deleteAgreementWithClient(supabase, agreementId, ids);
+}
+
+/** Exclui uma parcela/lançamento e restaura pedidos se era a última parcela do acordo. */
+export async function deleteInstallmentTransactionWithClient(
+  client: DbClient,
+  txId: string
+): Promise<{ restoredOrders: number }> {
+  const { data: tx, error: fetchErr } = await client
+    .from('financial_transactions')
+    .select('id, order_id, category, notes')
+    .eq('id', txId)
+    .maybeSingle();
+  if (fetchErr) throw fetchErr;
+
+  const meta = parseInstallmentMeta(tx?.notes);
+  const agreementId = meta.agreementId?.trim() || undefined;
+  const assocIds = Array.from(
+    new Set(
+      [
+        ...(Array.isArray(meta.associatedOrderIds) ? meta.associatedOrderIds : []),
+        ...(tx?.order_id ? [String(tx.order_id)] : []),
+      ].filter(Boolean)
+    )
+  );
+
+  const { error: delErr } = await client
+    .from('financial_transactions')
+    .delete()
+    .eq('id', txId);
+  if (delErr) throw delErr;
+
+  let restoredOrders = 0;
+  if (agreementId) {
+    const { data: remaining, error: remErr } = await client
+      .from('financial_transactions')
+      .select('id')
+      .ilike('notes', `%${agreementId}%`)
+      .limit(1);
+    if (remErr) throw remErr;
+
+    if (!remaining || remaining.length === 0) {
+      restoredOrders = await restoreOrdersFromAgreementWithClient(client, agreementId, assocIds);
+    }
+  } else if (
+    assocIds.length > 0 &&
+    (tx?.category === AGREEMENT_CATEGORY ||
+      tx?.category === 'Acordo' ||
+      /\[ACORDO/i.test(tx?.notes || ''))
+  ) {
+    restoredOrders = await restoreOrdersFromAgreementWithClient(client, undefined, assocIds);
+  }
+
+  return { restoredOrders };
+}
+
+export async function deleteInstallmentTransaction(
+  txId: string
+): Promise<{ restoredOrders: number }> {
+  return deleteInstallmentTransactionWithClient(supabase, txId);
 }
